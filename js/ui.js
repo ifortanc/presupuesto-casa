@@ -1,0 +1,1340 @@
+/* Interfaz de la aplicación. */
+(function () {
+  'use strict';
+
+  const { MESES, MESES_CORTOS, FRECUENCIAS, usaHucha, calcularAnio, calcularIngreso, crearAnioSiguiente } = Calc;
+
+  const S = {
+    catalogo: null,
+    anio: null,
+    anios: [],
+    calc: null,
+    vista: localStorage.getItem('ui:vista') || 'presupuesto',
+    tab: 'meses',
+    mes: new Date().getMonth() + 1
+  };
+
+  // ---------- Utilidades ----------
+  const $ = sel => document.querySelector(sel);
+  // useGrouping 'always': en español, por defecto, 3854 saldría sin punto de miles.
+  const nf = new Intl.NumberFormat('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: 'always' });
+  const fmt = n => (n === null || n === undefined || n === '') ? '' : nf.format(n);
+  const fmtCelda = n => (!n ? '' : nf.format(n));
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const parseNum = s => {
+    if (s === null || s === undefined) return null;
+    let t = String(s).trim();
+    if (t === '') return null;
+    if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+    const n = Number(t);
+    return Number.isFinite(n) ? n : NaN;
+  };
+  const fmtFecha = iso => iso ? iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.slice(0, 4) : '';
+  const fechaX = x => Calc.fechaExtra(x, S.anio);
+  const mesX = x => Calc.mesExtra(x, S.anio);
+  /** Extras del año abierto (con fecha desde el 1 de enero), ordenados por fecha. */
+  const extrasAnio = () => Calc.extrasDelAnio(S.anio).sort((a, b) => fechaX(a).localeCompare(fechaX(b)));
+  const nuevoId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const cuenta = id => S.catalogo.cuentas.find(c => c.id === id);
+  const nombreCuenta = id => (cuenta(id) || {}).nombre || 'Sin asignar';
+  const colorCuenta = id => (cuenta(id) || {}).color || '#94a3b8';
+  const estado = t => { $('#estado').textContent = t; };
+
+  // ---------- Carga y guardado ----------
+  async function iniciar() {
+    // Permite abrir una vista concreta: index.html?vista=tesoreria&tab=meses&mes=6
+    const qp = new URLSearchParams(location.search);
+    if (['presupuesto', 'tesoreria', 'simulacion'].includes(qp.get('vista'))) S.vista = qp.get('vista');
+    if (['meses', 'conceptos', 'ingresos', 'extras', 'ajustes'].includes(qp.get('tab'))) S.tab = qp.get('tab');
+    if (Number(qp.get('mes')) >= 1 && Number(qp.get('mes')) <= 12) S.mes = Number(qp.get('mes'));
+    conectarEventos();
+    if (Storage.almacen === 'onedrive' && !(await prepararOneDrive())) return;
+    await cargarDatos();
+  }
+
+  /** Lee catálogo y años del almacén activo y abre el último año usado. */
+  async function cargarDatos() {
+    try {
+      S.catalogo = await Storage.leerCatalogo();
+      S.anios = await Storage.aniosDisponibles();
+    } catch (e) {
+      if (e.name === 'SinSesion') return sesionCaducada();
+      throw e;
+    }
+    if (!S.catalogo || !S.anios.length) {
+      // Una carpeta de OneDrive vacía no se rellena con datos de prueba: se ofrece subir los de este navegador.
+      if (Storage.enOneDrive()) return pantallaCarpetaVacia();
+      const d = Demo.demo();
+      S.catalogo = d.catalogo;
+      await Storage.guardarCatalogo(d.catalogo);
+      await Storage.guardarAnio(d.anio);
+      S.anios = await Storage.aniosDisponibles();
+      estado('Datos de prueba cargados');
+    }
+    const ultimo = Number(localStorage.getItem('ui:anio'));
+    await abrirAnio(S.anios.includes(ultimo) ? ultimo : S.anios[S.anios.length - 1]);
+    if (Storage.enOneDrive()) {
+      estado(`OneDrive · ${OneDrive.carpeta.nombre}`);
+      sessionStorage.removeItem('auth:auto');
+    }
+  }
+
+  async function recargar() {
+    const a = S.anio && S.anio.anio;
+    S.catalogo = await Storage.leerCatalogo();
+    S.anios = await Storage.aniosDisponibles();
+    await abrirAnio(S.anios.includes(a) ? a : S.anios[S.anios.length - 1]);
+  }
+
+  // ---------- OneDrive ----------
+  /** Prepara la conexión con OneDrive. Devuelve false si ha tenido que mostrar una pantalla (entrar, elegir carpeta). */
+  async function prepararOneDrive() {
+    if (!Auth.configurado() || !Auth.disponible()) {
+      estado('OneDrive no está disponible aquí: se usan los datos de este navegador');
+      return true;
+    }
+    try {
+      if (await Auth.manejarRetorno()) { estado('Sesión iniciada'); localStorage.setItem('auth:habia', '1'); }
+    } catch (e) {
+      alert('No se ha podido iniciar sesión con Microsoft: ' + e.message);
+    }
+    if (!Auth.conectado()) { sesionCaducada(); return false; }
+    if (!OneDrive.carpeta) { await pantallaCarpeta(); return false; }
+    Storage.backend = OneDrive;
+    estado('Cargando de OneDrive…');
+    return true;
+  }
+
+  /** Muestra una pantalla propia (inicio de sesión, elegir carpeta…) en lugar de las pestañas. */
+  function pantalla(html) {
+    S.anio = null;
+    document.body.classList.remove('vista-meses');
+    $('#fab').style.visibility = 'hidden';
+    $('#main').innerHTML = `<div class="panel pantalla">${html}</div>`;
+  }
+
+  /**
+   * La sesión de Microsoft ha caducado (en las aplicaciones web dura como mucho un día).
+   * La primera vez se vuelve a entrar sola: si la sesión de Microsoft sigue abierta, vuelve enseguida.
+   */
+  function sesionCaducada() {
+    if (Auth.conectado() === false && !sessionStorage.getItem('auth:auto') && localStorage.getItem('auth:habia')) {
+      sessionStorage.setItem('auth:auto', '1');
+      Auth.entrar();
+      return;
+    }
+    pantallaEntrar();
+  }
+
+  function pantallaEntrar() {
+    pantalla(`<h2>Entrar con Microsoft</h2>
+      <p>Los datos del presupuesto están en OneDrive. Entra con tu cuenta Microsoft para verlos y editarlos.</p>
+      <div class="fila-botones">
+        <button type="button" class="btn" data-od="entrar">Entrar con Microsoft</button>
+        <button type="button" class="btn sec" data-od="cambiar-cuenta">Entrar con otra cuenta</button>
+        <button type="button" class="btn sec" data-od="local">Usar los datos de este navegador</button>
+      </div>`);
+  }
+
+  async function pantallaCarpeta() {
+    let quien = '';
+    try { const yo = await OneDrive.yo(); quien = yo.displayName || yo.userPrincipalName || ''; } catch (e) {
+      if (e.name === 'SinSesion') return sesionCaducada();
+    }
+    pantalla(`<h2>¿Dónde están los datos?</h2>
+      <p>${quien ? `Has entrado como <b>${esc(quien)}</b>. ` : ''}Elige la carpeta de OneDrive en la que se guarda el presupuesto.</p>
+      <h3>Es mi OneDrive</h3>
+      <p class="ayuda">Usa la carpeta <b>${esc(CONFIG.carpetaPorDefecto)}</b> de tu OneDrive. Si no existe, se crea.</p>
+      <div class="fila-botones"><button type="button" class="btn" data-od="propia">Usar «${esc(CONFIG.carpetaPorDefecto)}» en mi OneDrive</button></div>
+      <h3>Me la han compartido</h3>
+      <p class="ayuda">Pega el enlace de la carpeta que te han compartido (el que llega por correo o el que se copia en OneDrive con «Compartir»).</p>
+      <label class="campo">Enlace de la carpeta<input id="odEnlace" placeholder="https://1drv.ms/…" autocomplete="off"></label>
+      <div class="fila-botones"><button type="button" class="btn" data-od="compartida">Usar la carpeta compartida</button></div>
+      <hr>
+      <div class="fila-botones">
+        <button type="button" class="btn sec" data-od="cambiar-cuenta">Entrar con otra cuenta</button>
+        <button type="button" class="btn sec" data-od="local">Cancelar y usar los datos de este navegador</button>
+      </div>`);
+  }
+
+  async function pantallaCarpetaVacia() {
+    const locales = (await Storage.Local.listar()).filter(f => /^anio-\d{4}\.json$/.test(f)).map(f => f.slice(5, 9));
+    const hayCatalogo = !!(await Storage.Local.leer('catalogo.json'));
+    pantalla(`<h2>La carpeta «${esc(OneDrive.carpeta.nombre)}» está vacía</h2>
+      ${hayCatalogo && locales.length
+        ? `<p>En este navegador hay datos de <b>${locales.join(', ')}</b>. ¿Quieres subirlos a OneDrive? A partir de ahora se trabajará siempre con los de OneDrive.</p>
+           <p class="ayuda">Comprueba antes que son tus datos de verdad y no los de prueba.</p>
+           <div class="fila-botones"><button type="button" class="btn" data-od="subir">Subir los datos de este navegador</button>`
+        : `<p>En este navegador no hay datos que subir. Abre la aplicación en el ordenador donde tienes tus datos y súbelos desde allí, o elige otra carpeta.</p><div class="fila-botones">`}
+        <button type="button" class="btn sec" data-od="carpeta">Elegir otra carpeta</button>
+        <button type="button" class="btn sec" data-od="local">Cancelar y usar los datos de este navegador</button>
+      </div>`);
+  }
+
+  /** Acciones de los botones de OneDrive (data-od). */
+  async function accionOneDrive(acc) {
+    const recargarPagina = () => { location.href = location.pathname; };
+    try {
+      if (acc === 'entrar') return Auth.entrar();
+      if (acc === 'cambiar-cuenta') { Auth.salir(); OneDrive.carpeta = null; return Auth.entrar(true); }
+      if (acc === 'conectar') {
+        if (!confirm('Los datos pasarán a guardarse en OneDrive. Vas a ir a la página de Microsoft para entrar con tu cuenta. ¿Continuar?')) return;
+        Storage.almacen = 'onedrive';
+        return Auth.conectado() ? recargarPagina() : Auth.entrar(true);
+      }
+      if (acc === 'local') { Storage.almacen = 'local'; return recargarPagina(); }
+      if (acc === 'carpeta') { OneDrive.carpeta = null; return recargarPagina(); }
+      if (acc === 'desconectar') {
+        if (!confirm('Se cerrará la sesión de Microsoft en este dispositivo y verás los datos guardados en este navegador, que pueden no estar al día. Los datos de OneDrive no se tocan. ¿Continuar?')) return;
+        Auth.salir(); OneDrive.carpeta = null; localStorage.removeItem('auth:habia'); Storage.almacen = 'local';
+        return recargarPagina();
+      }
+      if (acc === 'propia' || acc === 'compartida') {
+        if (acc === 'propia') await OneDrive.usarCarpetaPropia(CONFIG.carpetaPorDefecto);
+        else {
+          const enlace = ($('#odEnlace') || {}).value || '';
+          if (!/^https?:\/\//.test(enlace.trim())) { alert('Pega el enlace completo de la carpeta (empieza por https://).'); return; }
+          await OneDrive.usarCarpetaCompartida(enlace);
+        }
+        Storage.backend = OneDrive;
+        estado('Cargando de OneDrive…');
+        return cargarDatos();
+      }
+      if (acc === 'subir') {
+        const archivos = await Storage.Local.listar();
+        estado('Subiendo a OneDrive…');
+        for (const f of archivos) await OneDrive.escribir(f, await Storage.Local.leer(f));
+        estado('Datos subidos a OneDrive');
+        return cargarDatos();
+      }
+    } catch (e) {
+      if (e.name === 'SinSesion') return sesionCaducada();
+      alert(e.message);
+    }
+  }
+
+  /** Una copia al día de cada archivo en la subcarpeta "copias" de OneDrive. */
+  async function copiaDiaria() {
+    const hoy = new Date().toISOString().slice(0, 10);
+    const clave = 'od:copia:' + OneDrive.carpeta.itemId;
+    if (localStorage.getItem(clave) === hoy) return;
+    try {
+      await OneDrive.guardarCopia(`${hoy}-catalogo.json`, S.catalogo);
+      await OneDrive.guardarCopia(`${hoy}-anio-${S.anio.anio}.json`, S.anio);
+      localStorage.setItem(clave, hoy);
+    } catch { /* la copia no es imprescindible: se intentará en el siguiente guardado */ }
+  }
+
+  /** Al volver a la aplicación (otra pestaña, el móvil desbloqueado…), trae los cambios hechos desde otro dispositivo. */
+  async function comprobarCambios() {
+    if (document.visibilityState !== 'visible' || !Storage.enOneDrive() || !S.anio) return;
+    try {
+      await guardando;
+      if (await OneDrive.hayCambios(['catalogo.json', `anio-${S.anio.anio}.json`])) {
+        await recargar();
+        estado('Actualizado con los cambios de OneDrive');
+      }
+    } catch (e) {
+      if (e.name === 'SinSesion') sesionCaducada();
+    }
+  }
+
+  async function abrirAnio(a) {
+    S.anio = await Storage.leerAnio(a);
+    normalizarAnio(S.anio);
+    localStorage.setItem('ui:anio', a);
+    render();
+  }
+
+  function normalizarAnio(a) {
+    a.saldosIniciales = a.saldosIniciales || {};
+    a.huchasIniciales = a.huchasIniciales || {};
+    a.conceptos = a.conceptos || [];
+    a.ingresos = a.ingresos || [];
+    a.valores = a.valores || {};
+    a.ingresosValores = a.ingresosValores || {};
+    a.extras = a.extras || [];
+    a.transferencias = a.transferencias || [];
+    a.extras.forEach(x => { x.fecha = Calc.fechaExtra(x, a); x.mes = Number(x.fecha.slice(5, 7)); });
+  }
+
+  let guardando = Promise.resolve();
+  function guardar() {
+    guardando = guardando.then(async () => {
+      if (Storage.enOneDrive()) estado('Guardando en OneDrive…');
+      await Storage.guardarCatalogo(S.catalogo);
+      await Storage.guardarAnio(S.anio);
+      const h = new Date();
+      estado(`Guardado ${String(h.getHours()).padStart(2, '0')}:${String(h.getMinutes()).padStart(2, '0')} · ${Storage.backend.nombre}`);
+      if (Storage.enOneDrive()) await copiaDiaria();
+    }).catch(async e => {
+      if (e.name === 'Conflicto') {
+        // Otra persona (u otro dispositivo) ha guardado antes: no se pisa su cambio.
+        alert('Los datos se han cambiado desde otro dispositivo mientras trabajabas. Se cargan los datos actuales de OneDrive: repite tu último cambio, por favor.');
+        await recargar().catch(() => {});
+      } else if (e.name === 'SinSesion') {
+        alert('La sesión con Microsoft ha caducado y el último cambio no se ha guardado. Vuelve a entrar y repítelo.');
+        pantallaEntrar();
+      } else {
+        estado('Error al guardar');
+        alert('No se ha podido guardar: ' + e.message);
+      }
+    });
+    render();
+  }
+
+  // ---------- Render general ----------
+  function render() {
+    if (!S.anio) return; // se está mostrando una pantalla de OneDrive
+    S.calc = calcularAnio(S.catalogo, S.anio, { simulacion: S.vista === 'simulacion' });
+    const sel = $('#selAnio');
+    sel.innerHTML = S.anios.map(a => `<option ${a === S.anio.anio ? 'selected' : ''}>${a}</option>`).join('');
+    document.querySelectorAll('[data-vista]').forEach(b => b.classList.toggle('activo', b.dataset.vista === S.vista));
+    document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('activo', b.dataset.tab === S.tab));
+    $('#fab').style.visibility = S.tab === 'meses' ? 'visible' : 'hidden';
+    const main = $('#main');
+    const scroll = main.querySelector('.panel-inf');
+    const pos = scroll ? [scroll.scrollLeft, scroll.scrollTop] : null;
+    document.body.classList.toggle('vista-meses', S.tab === 'meses');
+    main.innerHTML = ({
+      meses: htmlMeses, conceptos: htmlConceptos, ingresos: htmlIngresos, extras: htmlExtras, ajustes: htmlAjustes
+    })[S.tab]();
+    const inf = main.querySelector('.panel-inf');
+    const sup = main.querySelector('.panel-sup');
+    if (inf && sup) {
+      // El panel de arriba se desplaza en horizontal a la vez que el de abajo.
+      inf.addEventListener('scroll', () => { sup.scrollLeft = inf.scrollLeft; }, { passive: true });
+      if (pos) { inf.scrollLeft = pos[0]; inf.scrollTop = pos[1]; }
+      sup.scrollLeft = inf.scrollLeft;
+    }
+    actualizarTraspaso();
+  }
+
+  // Cuentas que tienen algo que mostrar este año.
+  function cuentasActivas() {
+    const ids = S.catalogo.cuentas.map(c => c.id).filter(id => {
+      const t = S.calc.porCuenta[id];
+      return t.ingresoMedio || t.gastos.some(Boolean) || (S.vista !== 'presupuesto' && (Number(S.anio.saldosIniciales[id]) || 0));
+    });
+    const sa = S.calc.porCuenta[''];
+    if (sa.gastos.some(Boolean) || sa.salidas.some(Boolean)) ids.push('');
+    return ids;
+  }
+
+  function filasResumen(id) {
+    const t = id === null ? S.calc.total : S.calc.porCuenta[id];
+    if (S.vista === 'presupuesto') {
+      return [
+        ['Ingresos (media)', Array(12).fill(t.ingresoMedio), false],
+        ['Gastos', t.gastos, false],
+        ['Diferencia', t.diferencia, true]
+      ];
+    }
+    return [
+      ['Entradas', t.ingresosReal, false],
+      [S.vista === 'simulacion' ? 'Pagos previstos' : 'Pagos realizados', t.salidas, false],
+      [S.vista === 'simulacion' ? 'Saldo previsto' : 'Saldo libre', t.saldoLibre, true]
+    ];
+  }
+
+  function htmlAvisos() {
+    const av = [];
+    S.calc.pendientes.forEach(c => {
+      av.push(`<div class="aviso">⚠ <b>${esc(c.nombre)}</b>: ${c.pendiente ? 'pendiente de datos' : 'sin cuenta asignada'}${c.notas ? ' — ' + esc(c.notas) : ''}.</div>`);
+    });
+    const rojos = [];
+    cuentasActivas().forEach(id => {
+      const t = S.calc.porCuenta[id];
+      const serie = S.vista === 'presupuesto' ? t.diferencia : t.saldoLibre;
+      const meses = serie.map((v, i) => v < 0 ? MESES_CORTOS[i] : null).filter(Boolean);
+      if (meses.length && id !== '') rojos.push(`<b>${esc(nombreCuenta(id))}</b>: ${meses.join(', ')}`);
+    });
+    if (rojos.length) {
+      av.push(`<div class="aviso rojo">${S.vista === 'presupuesto' ? 'Gastos por encima de los ingresos' : S.vista === 'simulacion' ? 'Simulación: saldo negativo' : 'Saldo libre negativo'} — ${rojos.join(' · ')}</div>`);
+    }
+    return av.length ? `<div class="avisos">${av.join('')}</div>` : '';
+  }
+
+  // ---------- Pestaña Meses ----------
+  function gruposConceptos() {
+    const orden = S.catalogo.partidas;
+    const grupos = new Map();
+    const lista = [...S.anio.conceptos].sort((a, b) => (Number(a.dia) || 99) - (Number(b.dia) || 99) || a.nombre.localeCompare(b.nombre));
+    lista.forEach(c => {
+      const p = c.partida || 'Sin partida';
+      if (!grupos.has(p)) grupos.set(p, []);
+      grupos.get(p).push(c);
+    });
+    return [...grupos.entries()].sort((a, b) => {
+      const ia = orden.indexOf(a[0]), ib = orden.indexOf(b[0]);
+      return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+    });
+  }
+
+  // Orden por día de cargo: '' = agrupado por partida; 'asc' / 'desc' = todos los gastos juntos por día.
+  let ordenDia = localStorage.getItem('ui:ordenDia') || '';
+  function alternarOrden() {
+    ordenDia = ({ '': 'asc', asc: 'desc', desc: '' })[ordenDia];
+    localStorage.setItem('ui:ordenDia', ordenDia);
+    render();
+  }
+  /** Conceptos ordenados por día (los que no tienen día van al final). */
+  function conceptosPorDia() {
+    const s = ordenDia === 'desc' ? -1 : 1;
+    const dia = c => Number(c.dia) || null;
+    return [...S.anio.conceptos].sort((a, b) => {
+      const da = dia(a), db = dia(b);
+      if (da === null || db === null) return (da === null) - (db === null) || a.nombre.localeCompare(b.nombre);
+      return s * (da - db) || a.nombre.localeCompare(b.nombre);
+    });
+  }
+  // Filtros de gastos: cuenta ('' todas, '__sin' sin asignar), frecuencia ('' todas, 'NM' no mensuales) e importes ('' todos, 'real', 'calc').
+  const F = Object.assign({ cuenta: '', frec: '', importe: '' }, JSON.parse(localStorage.getItem('ui:filtros') || '{}'));
+  const hayFiltros = () => !!(F.cuenta || F.frec || F.importe);
+  function ponerFiltro(k, v) {
+    F[k] = v;
+    localStorage.setItem('ui:filtros', JSON.stringify(F));
+    render();
+  }
+  const pasaCuenta = id => !F.cuenta || (F.cuenta === '__sin' ? !cuenta(id) : id === F.cuenta);
+  const esReal = e => !!e && e.real !== undefined && e.real !== null && e.real !== '';
+  const esPagado = e => esReal(e) && !!e.pagado;
+  const esConocido = e => esReal(e) && !e.pagado;
+  /** ¿Tiene el concepto algún importe que cumpla la condición (en el mes m, o en cualquiera si no se indica)? */
+  function tieneValor(c, m, cond = esReal) {
+    const v = S.anio.valores[c.id] || {};
+    return m ? cond(v[m]) : Object.values(v).some(cond);
+  }
+  function pasaConcepto(c, m) {
+    if (!pasaCuenta(c.cuentaId)) return false;
+    if (F.frec === 'NM' ? !['T', 'C', 'S', 'A'].includes(c.frecuencia) : F.frec && c.frecuencia !== F.frec) return false;
+    if (F.importe === 'real' && !tieneValor(c, m)) return false;
+    if (F.importe === 'conocido' && !tieneValor(c, m, esConocido)) return false;
+    if (F.importe === 'pagado' && !tieneValor(c, m, esPagado)) return false;
+    if (F.importe === 'calc' && tieneValor(c, m)) return false;
+    return true;
+  }
+  // Los extras no tienen frecuencia; real es el extra marcado como ya pagado.
+  const estadoExtra = x => x.pagado ? 'pagado' : x.real ? 'conocido' : 'previsto';
+  const pasaExtra = x => pasaCuenta(x.cuentaId) && !F.frec && (!F.importe ||
+    (F.importe === 'real' && x.real) || (F.importe === 'calc' && !x.real) || F.importe === estadoExtra(x));
+  // Los ingresos solo se filtran por cuenta; con otros filtros se ocultan, porque el filtro es de gastos.
+  const pasaIngreso = ing => pasaCuenta(ing.cuentaId) && !F.frec && !F.importe;
+
+  /** Grupos a mostrar: por partida, o uno solo ordenado por día. Aplica los filtros (m = mes, en el móvil). */
+  function gruposVista(m) {
+    const g = ordenDia ? [['Gastos por día', conceptosPorDia(), 'g:__pordia']] : gruposConceptos().map(([p, l]) => [p, l, 'g:' + p]);
+    return g.map(([p, l, k]) => [p, l.filter(c => pasaConcepto(c, m)), k]).filter(([, l]) => l.length);
+  }
+
+  /** Barra de filtros. */
+  function htmlFiltros(m) {
+    const opc = (val, txt, actual) => `<option value="${esc(val)}" ${val === actual ? 'selected' : ''}>${esc(txt)}</option>`;
+    const cuentas = [opc('', 'Todas las cuentas', F.cuenta)].concat(S.catalogo.cuentas.map(c => opc(c.id, c.nombre, F.cuenta)), [opc('__sin', 'Sin asignar', F.cuenta)]).join('');
+    const frecs = [opc('', 'Todas las frecuencias', F.frec), opc('NM', 'No mensuales (con hucha)', F.frec)].concat(Object.entries(FRECUENCIAS).map(([k, f]) => opc(k, f.nombre, F.frec))).join('');
+    const imps = [opc('', 'Reales y calculados', F.importe), opc('real', 'Escritos a mano (conocidos o pagados)', F.importe), opc('conocido', 'Conocidos (aún sin pagar)', F.importe), opc('pagado', 'Pagados', F.importe), opc('calc', 'Solo calculados (previstos)', F.importe)].join('');
+    const n = S.anio.conceptos.filter(c => pasaConcepto(c, m)).length;
+    return `<div class="filtros ${hayFiltros() ? 'activos' : ''}"><span class="etq-filtro">Filtrar:</span>
+      <select data-filtro="cuenta" aria-label="Cuenta">${cuentas}</select>
+      <select data-filtro="frec" aria-label="Frecuencia">${frecs}</select>
+      <select data-filtro="importe" aria-label="Importes">${imps}</select>
+      ${hayFiltros() ? `<span class="cuantos-filtro">${n} de ${S.anio.conceptos.length} conceptos</span><button type="button" class="btn sec" data-quitar-filtros>Quitar filtros</button>` : ''}</div>`;
+  }
+  const thDia = (cl = '') => `<th class="ordenable ${cl}" data-ordenar-dia title="Pulsa para ordenar por día de cargo (orden actual: ${
+    ordenDia === 'asc' ? 'del 1 al 31' : ordenDia === 'desc' ? 'del 31 al 1' : 'por partida'})">Día ${ordenDia === 'asc' ? '▲' : ordenDia === 'desc' ? '▼' : '⇅'}</th>`;
+
+  function tituloCelda(c, r, m) {
+    const partes = [`${c.nombre} · ${MESES[m - 1]}`];
+    if (r.pausa) partes.push('En pausa');
+    if (usaHucha(c)) {
+      if (r.esPago) {
+        partes.push(`Pago: ${fmt(r.pago)} €`);
+        if (c.frecuencia === 'MH') partes.push(`Cuota fija del mes: ${fmt(r.aportacion)} €`);
+        else partes.push(`Cubierto con lo ya apartado: ${fmt(r.cubierto)} €`);
+        partes.push(`Falta por cubrir: ${fmt(r.faltante)} €`);
+      } else {
+        partes.push(`Aportación a la hucha: ${fmt(r.aportacion)} €`);
+      }
+      partes.push(`Hucha tras el mes: ${fmt(r.hucha)} €`);
+    }
+    if (r.manual) partes.push(r.pagado ? 'Pagado (cuenta en Tesorería)' : 'Importe conocido, aún sin pagar');
+    return partes.join('\n');
+  }
+
+  function claseCelda(c, r, valor) {
+    const cl = ['num', 'celda'];
+    if (r.esPago && ['T', 'C', 'S', 'A'].includes(c.frecuencia)) cl.push('pago');
+    if (r.manual && valor !== 0) cl.push(r.pagado ? 'pagado' : 'manual');
+    if (r.pausa) cl.push('pausa');
+    return cl.join(' ');
+  }
+
+  function htmlMeses() {
+    return htmlAvisos() + htmlEscritorio() + htmlMovil();
+  }
+
+  // Mismas anchuras de columna en los dos paneles para que los meses queden alineados.
+  const COLS = `<colgroup><col style="width:230px"><col style="width:120px"><col style="width:88px"><col style="width:125px"><col style="width:100px"><col style="width:100px">${'<col style="width:86px">'.repeat(12)}<col style="width:108px"></colgroup>`;
+
+  // Secciones plegadas; se recuerdan entre visitas.
+  const plegado = new Set(JSON.parse(localStorage.getItem('ui:plegado') || '[]'));
+  const estaPlegado = k => plegado.has(k);
+  function alternarPlegado(k) {
+    if (plegado.has(k)) plegado.delete(k); else plegado.add(k);
+    localStorage.setItem('ui:plegado', JSON.stringify([...plegado]));
+    render();
+  }
+  const flecha = k => `<span class="flecha" aria-hidden="true">${estaPlegado(k) ? '▸' : '▾'}</span>`;
+
+  /** Cabecera de un grupo de la tabla, con el subtotal de cada mes. Se pliega al pulsarla. */
+  function filaGrupo(clave, etiqueta, serie, n) {
+    const tot = serie.reduce((a, b) => a + b, 0);
+    return `<tr class="grupo" data-plegar="${esc(clave)}" title="Pulsa para ${estaPlegado(clave) ? 'desplegar' : 'plegar'}"><td class="col-concepto">${flecha(clave)}${esc(etiqueta)} <span class="cuantos">${n}</span></td><td></td><td></td><td></td><td></td><td></td>${
+      serie.map(v => `<td class="num">${fmtCelda(Calc.r2(v))}</td>`).join('')}<td class="num">${fmt(Calc.r2(tot))}</td></tr>`;
+  }
+
+  /** Panel superior: un resumen por banco, como las filas 1 a 4 del Excel. */
+  function htmlResumenBancos() {
+    const ids = estaPlegado('bancos') ? [] : cuentasActivas();
+    const tituloSup = t => `<th class="col-concepto izq plegable" data-plegar="bancos" title="Pulsa para plegar o desplegar">${flecha('bancos')}${t}</th>`;
+    const T = S.calc.total;
+    const sum = a => a.reduce((x, y) => x + y, 0);
+    const meses = MESES_CORTOS.map(m => `<th>${m}</th>`).join('');
+    const punto = id => `<span class="punto" style="background:${colorCuenta(id)}"></span>`;
+
+    if (S.vista === 'presupuesto') {
+      const cab = `<thead><tr>${tituloSup('Gastos por banco')}<th></th><th></th><th>Ingresos</th><th>Previsto</th><th>Diferencia</th>${meses}<th>Total año</th></tr></thead>`;
+      const filas = ids.map(id => {
+        const t = S.calc.porCuenta[id];
+        const dif = Calc.r2(t.ingresoMedio - t.previsto);
+        const celdas = t.gastos.map(g => `<td class="num ${id !== '' && g > t.ingresoMedio ? 'rojo' : ''}">${fmt(g)}</td>`).join('');
+        return `<tr><td class="col-concepto">${punto(id)}<b>${esc(nombreCuenta(id))}</b></td><td></td><td></td><td class="num">${fmt(t.ingresoMedio)}</td><td class="num">${fmt(t.previsto)}</td><td class="num ${dif < 0 ? 'neg' : ''}">${fmt(dif)}</td>${celdas}<td class="num">${fmt(sum(t.gastos))}</td></tr>`;
+      });
+      const difT = Calc.r2(T.ingresoMedio - T.previsto);
+      filas.push(`<tr class="resumen total"><td class="col-concepto">Total gastos</td><td></td><td></td><td class="num">${fmt(T.ingresoMedio)}</td><td class="num">${fmt(T.previsto)}</td><td class="num ${difT < 0 ? 'neg' : ''}">${fmt(difT)}</td>${
+        T.gastos.map(g => `<td class="num">${fmt(g)}</td>`).join('')}<td class="num">${fmt(sum(T.gastos))}</td></tr>`);
+      filas.push(`<tr class="resumen total"><td class="col-concepto">Diferencia con ingresos</td><td></td><td></td><td></td><td></td><td></td>${
+        T.diferencia.map(d => `<td class="num ${d < 0 ? 'rojo' : ''}">${fmt(d)}</td>`).join('')}<td class="num ${sum(T.diferencia) < 0 ? 'neg' : ''}">${fmt(sum(T.diferencia))}</td></tr>`);
+      return cab + `<tbody>${filas.join('')}</tbody>`;
+    }
+
+    // Tesorería y simulación (mismo formato)
+    const sim = S.vista === 'simulacion';
+    const cab = `<thead><tr>${tituloSup(sim ? 'Saldo previsto por banco' : 'Saldo libre por banco')}<th></th><th></th><th>Saldo 1 ene</th><th></th><th></th>${meses}<th>Fin de año</th></tr></thead>`;
+    const filas = ids.filter(id => id !== '').map(id => {
+      const t = S.calc.porCuenta[id];
+      return `<tr><td class="col-concepto">${punto(id)}<b>${esc(nombreCuenta(id))}</b></td><td></td><td></td><td class="num">${fmt(Number(S.anio.saldosIniciales[id]) || 0)}</td><td></td><td></td>${
+        t.saldoLibre.map(v => `<td class="num ${v < 0 ? 'rojo' : ''}">${fmt(v)}</td>`).join('')}<td class="num ${t.saldoLibre[11] < 0 ? 'neg' : ''}">${fmt(t.saldoLibre[11])}</td></tr>`;
+    });
+    [['Entradas', T.ingresosReal, false, false], [sim ? 'Pagos previstos' : 'Pagos realizados', T.salidas, false, false], [sim ? 'Saldo previsto total' : 'Saldo libre total', T.saldoLibre, true, true]].forEach(([etq, serie, esSaldo, alerta]) => {
+      const fin = esSaldo ? serie[11] : sum(serie);
+      filas.push(`<tr class="resumen total"><td class="col-concepto">${etq}</td><td></td><td></td><td></td><td></td><td></td>${
+        serie.map(v => `<td class="num ${alerta && v < 0 ? 'rojo' : ''}">${fmt(v)}</td>`).join('')}<td class="num">${fmt(fin)}</td></tr>`);
+    });
+    return cab + `<tbody>${filas.join('')}</tbody>`;
+  }
+
+  /** Columna Importe: lo que se guarda cada mes; el importe de cada pago va en la información emergente. */
+  function htmlImporteMensual(c) {
+    if (!usaHucha(c) || c.frecuencia === 'MH') return `<td class="num">${fmt(c.importe)}</td>`;
+    const titulo = `Se guardan ${fmt(Calc.importeMensual(c))} € al mes para un pago de ${fmt(c.importe)} € en ${MESES[(c.mesPago || 1) - 1].toLowerCase()}` +
+      `${c.frecuencia !== 'A' ? ' (y cada ' + FRECUENCIAS[c.frecuencia].periodo + ' meses)' : ''}.` +
+      ' El primer año puede guardarse algo más hasta el primer pago, porque la hucha empieza vacía.';
+    return `<td class="num" title="${esc(titulo)}">${fmt(Calc.importeMensual(c))}</td>`;
+  }
+
+  function htmlEscritorio() {
+    const pres = S.vista === 'presupuesto', sim = S.vista === 'simulacion';
+    const cab = `<tr><th class="col-concepto izq plegable" data-plegar="conceptos" title="Pulsa para plegar o desplegar">${flecha('conceptos')}Conceptos</th><th class="izq">Partida</th>${thDia()}<th class="izq">Cuenta</th><th class="izq">Frec.</th><th>Importe</th>${MESES_CORTOS.map(m => `<th>${m}</th>`).join('')}<th>Total año</th></tr>`;
+    const filas = [];
+    // Añade un grupo: cabecera con el subtotal de cada mes y, si está desplegado, sus filas.
+    const grupo = (clave, etiqueta, serie, filasGrupo) => {
+      filas.push(filaGrupo(clave, etiqueta, serie, filasGrupo.length));
+      if (!estaPlegado(clave)) filas.push(...filasGrupo);
+    };
+
+    // Ingresos
+    const ingresos = S.anio.ingresos.filter(pasaIngreso);
+    if (ingresos.length) {
+      const serie = Array(12).fill(0);
+      const fs = ingresos.map(ing => {
+        let tot = 0;
+        const celdas = [];
+        for (let m = 1; m <= 12; m++) {
+          const r = calcularIngreso(ing, S.anio, m);
+          tot += r.valor;
+          serie[m - 1] += r.valor;
+          celdas.push(`<td class="num celda ${r.manual ? 'manual' : ''}" data-ingreso="${ing.id}" data-mes="${m}">${fmtCelda(r.valor)}</td>`);
+        }
+        return `<tr><td class="col-concepto">${esc(ing.nombre)}</td><td class="partida">Ingresos</td><td></td><td><span class="punto" style="background:${colorCuenta(ing.cuentaId)}"></span>${esc(nombreCuenta(ing.cuentaId))}</td><td></td><td class="num">${fmt(ing.importe)}</td>${celdas.join('')}<td class="num">${fmt(tot)}</td></tr>`;
+      });
+      grupo('g:__ingresos', 'Ingresos', serie, fs);
+    }
+
+    // Gastos por partida (o todos juntos, si se ordena por día)
+    gruposVista().forEach(([partida, lista, clave]) => {
+      const serie = Array(12).fill(0);
+      const fs = lista.map(c => {
+        const res = S.calc.conceptos[c.id];
+        let tot = 0;
+        const celdas = res.meses.map((r, i) => {
+          // Tesorería: solo lo que ya se ha pagado. Simulación: todo lo que toca pagar ese mes.
+          const v = pres ? r.mostrado : sim ? r.salida : r.pagadoImporte;
+          const cuenta = pres ? r.coste : v;
+          tot += cuenta;
+          serie[i] += cuenta;
+          return `<td class="${claseCelda(c, r, v)}" data-concepto="${c.id}" data-mes="${i + 1}" title="${esc(tituloCelda(c, r, i + 1))}">${r.pausa ? 'pausa' : fmtCelda(v)}</td>`;
+        }).join('');
+        const etiquetas = (c.pendiente ? '<span class="etq pend">pendiente</span>' : '') + (usaHucha(c) ? `<span class="etq" title="Hucha a final de año">🐷 ${fmt(res.huchaFinal)}</span>` : '');
+        return `<tr><td class="col-concepto"><a href="#" data-editar-concepto="${c.id}">${esc(c.nombre)}</a>${etiquetas}</td><td class="partida" title="${esc(c.partida || '')}">${esc(c.partida || '')}</td><td class="num">${c.dia || ''}</td><td><span class="punto" style="background:${colorCuenta(c.cuentaId)}"></span>${esc(nombreCuenta(c.cuentaId))}</td><td title="${esc(FRECUENCIAS[c.frecuencia].nombre)}">${c.frecuencia}${['T', 'C', 'S', 'A'].includes(c.frecuencia) ? ' · ' + MESES_CORTOS[(c.mesPago || 1) - 1] : ''}</td>${htmlImporteMensual(c)}${celdas}<td class="num">${fmt(tot)}</td></tr>`;
+      });
+      grupo(clave, partida, serie, fs);
+    });
+
+    // Extras
+    const extras = extrasAnio().filter(pasaExtra);
+    if (extras.length) {
+      const serie = Array(12).fill(0);
+      const fs = extras.map(x => {
+        const mx = mesX(x);
+        const cuenta = pres || sim || x.pagado; // en Tesorería solo cuentan los pagados
+        if (cuenta) serie[mx - 1] += Number(x.importe) || 0;
+        const cl = x.pagado ? 'pagado' : x.real ? 'manual' : '';
+        const celdas = MESES.map((_, i) => `<td class="num ${i + 1 === mx ? cl : ''}" ${i + 1 === mx ? `title="${esc(x.nombre)} · ${fmtFecha(fechaX(x))} · ${estadoExtra(x)}"` : ''}>${i + 1 === mx && cuenta ? fmt(x.importe) : ''}</td>`).join('');
+        return `<tr class="clic" data-editar-extra="${x.id}"><td class="col-concepto"><a href="#" data-editar-extra="${x.id}">${esc(x.nombre)}</a>${x.real ? '' : '<span class="etq">previsto</span>'}</td><td class="partida">${esc(x.partida || '')}</td><td class="num fecha">${fmtFecha(fechaX(x))}</td><td><span class="punto" style="background:${colorCuenta(x.cuentaId)}"></span>${esc(nombreCuenta(x.cuentaId))}</td><td></td><td></td>${celdas}<td class="num">${cuenta ? fmt(x.importe) : ''}</td></tr>`;
+      });
+      grupo('g:__extras', 'Extras puntuales', serie, fs);
+    }
+
+    // Traspasos entre cuentas (solo Tesorería y Simulación): no son gasto, mueven dinero de una cuenta a otra.
+    const traspasos = pres ? [] : Calc.traspasosDelAnio(S.anio).filter(t => pasaCuenta(t.origen) || pasaCuenta(t.destino)).sort((a, b) => a.fecha.localeCompare(b.fecha));
+    if (traspasos.length && !F.frec && !F.importe) {
+      const serie = Array(12).fill(0);
+      const fs = traspasos.map(t => {
+        const mt = Number(t.fecha.slice(5, 7));
+        serie[mt - 1] += Number(t.importe) || 0;
+        const celdas = MESES.map((_, i) => `<td class="num traspaso">${i + 1 === mt ? fmt(t.importe) : ''}</td>`).join('');
+        return `<tr class="clic" data-editar-traspaso="${t.id}"><td class="col-concepto"><a href="#" data-editar-traspaso="${t.id}">${esc(t.nota || 'Traspaso')}</a></td><td class="partida">Traspaso</td><td class="num fecha">${fmtFecha(t.fecha)}</td><td>${esc(nombreCuenta(t.origen))} → ${esc(nombreCuenta(t.destino))}</td><td></td><td></td>${celdas}<td class="num">${fmt(t.importe)}</td></tr>`;
+      });
+      grupo('g:__traspasos', 'Traspasos entre cuentas', serie, fs);
+    }
+
+    const conceptosPlegados = estaPlegado('conceptos');
+    return `<div class="escritorio">
+      <div class="panel-sup"><table class="anual">${COLS}${htmlResumenBancos()}</table></div>
+      ${htmlFiltros()}
+      <div class="panel-inf ${conceptosPlegados ? 'plegado' : ''}"><table class="anual">${COLS}<thead>${cab}</thead><tbody>${conceptosPlegados ? '' : (filas.join('') || '<tr><td class="col-concepto vacio">Ningún gasto cumple los filtros.</td></tr>')}</tbody></table></div>
+      <div class="leyenda"><span class="l-pago">Mes de pago</span><span class="l-manual">Conocido (aún sin pagar)</span><span class="l-pagado">Pagado</span><span class="l-pausa">En pausa</span><span class="l-rojo">Aviso: ${pres ? 'gasto mayor que ingreso' : 'saldo negativo'}</span>
+      <span>${pres ? 'Presupuesto: el total de cada mes es la suma de lo que se ve en las celdas (en los meses de pago, el pago completo). Pasa el ratón por una celda para ver la hucha.' : sim ? 'Simulación: todos los pagos que tocan cada mes (los mensuales, los no mensuales en su mes de pago y los extras en su fecha), estén pagados o no. Saldo previsto = saldo a 1 de enero + ingresos − pagos previstos.' : 'Tesorería: solo los gastos marcados como pagados. Saldo libre = saldo a 1 de enero + ingresos − pagos realizados.'}</span></div>
+    </div>`;
+  }
+
+  function htmlMovil() {
+    const m = S.mes, i = m - 1, pres = S.vista === 'presupuesto', sim = S.vista === 'simulacion';
+    const tarjetas = cuentasActivas().map(id => [id, nombreCuenta(id)]).concat([[null, 'Total']]).map(([id, nom]) => {
+      const filas = filasResumen(id);
+      const alerta = filas.find(f => f[2]);
+      const rojo = alerta && alerta[1][i] < 0;
+      return `<div class="tarjeta ${rojo ? 'rojo' : ''} ${id === null ? 'total' : ''}"><h3>${id !== null ? `<span class="punto" style="background:${colorCuenta(id)}"></span>` : ''}${esc(nom)}</h3><div class="filas">${
+        filas.map(([etq, serie, al]) => `<span>${etq}</span><span class="v ${al && serie[i] < 0 ? 'neg' : ''}">${al ? '<b>' : ''}${fmt(serie[i])} €${al ? '</b>' : ''}</span>`).join('')}</div></div>`;
+    }).join('');
+
+    const grupos = gruposVista(m).map(([partida, lista]) => {
+      const items = lista.map(c => {
+        const r = S.calc.conceptos[c.id].meses[i];
+        const v = pres ? r.mostrado : sim ? r.salida : r.pagadoImporte;
+        if (!pres && !v) return '';
+        const sub = [nombreCuenta(c.cuentaId)];
+        if (ordenDia) sub.unshift(c.partida || 'Sin partida'); // agrupado por día: la partida no sale en la cabecera
+        if (c.dia) sub.unshift('día ' + c.dia);
+        if (r.pausa) sub.push('en pausa');
+        else if (usaHucha(c) && !r.esPago) sub.push(`aparta para ${MESES_CORTOS[((c.mesPago || 1) - 1)]} · hucha ${fmt(r.hucha)} €`);
+        else if (usaHucha(c) && r.esPago && c.frecuencia !== 'MH') sub.push(`mes de pago · cubierto con la hucha ${fmt(r.cubierto)} €`);
+        if (c.pendiente) sub.push('⚠ pendiente');
+        return `<div class="item" data-concepto="${c.id}" data-mes="${m}"><div class="nom">${esc(c.nombre)}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${claseCelda(c, r, v).replace('num celda', '')}">${r.pausa ? '—' : fmt(v) + ' €'}</div></div>`;
+      }).join('');
+      return items ? `<div class="lista-grupo"><h4>${esc(partida)}</h4>${items}</div>` : '';
+    }).join('');
+
+    const extras = extrasAnio().filter(x => mesX(x) === m && pasaExtra(x) && (pres || sim || x.pagado)).map(x =>
+      `<div class="item" data-editar-extra="${x.id}"><div class="nom">${esc(x.nombre)}<div class="sub">${fmtFecha(fechaX(x))} · ${esc(nombreCuenta(x.cuentaId))}${x.real ? '' : ' · previsto'}</div></div><div class="imp ${x.pagado ? 'pagado' : x.real ? 'manual' : ''}">${fmt(x.importe)} €</div></div>`).join('');
+
+    return `<div class="movil">
+      <div class="mes-nav"><button type="button" data-mes-nav="-1" aria-label="Mes anterior">‹</button><h2>${MESES[i]} ${S.anio.anio}</h2><button type="button" data-mes-nav="1" aria-label="Mes siguiente">›</button></div>
+      <div class="tarjetas">${tarjetas}</div>
+      ${htmlFiltros(m)}
+      ${extras ? `<div class="lista-grupo"><h4>Extras puntuales</h4>${extras}</div>` : ''}
+      ${grupos}
+    </div>`;
+  }
+
+  // ---------- Pestaña Conceptos ----------
+  function htmlConceptos() {
+    const filas = (ordenDia ? conceptosPorDia() : gruposConceptos().flatMap(([, lista]) => lista)).filter(c => pasaConcepto(c)).map(c => {
+      const f = FRECUENCIAS[c.frecuencia];
+      const mensual = c.frecuencia === 'V' ? 0 : (Number(c.importe) || 0) / (f.periodo || 1);
+      return `<tr class="clic" data-editar-concepto="${c.id}"><td>${esc(c.nombre)}${c.pendiente ? '<span class="etq pend">pendiente</span>' : ''}</td><td class="ocultar-movil">${esc(c.partida)}</td><td class="ocultar-movil"><span class="punto" style="background:${colorCuenta(c.cuentaId)}"></span>${esc(nombreCuenta(c.cuentaId))}</td><td>${esc(f.nombre)}</td><td class="ocultar-movil">${['T', 'C', 'S', 'A'].includes(c.frecuencia) ? MESES[(c.mesPago || 1) - 1] : ''}</td><td class="num ocultar-movil">${c.dia || ''}</td><td class="num">${fmt(c.importe)}</td><td class="num ocultar-movil">${fmt(mensual)}</td></tr>`;
+    }).join('');
+    return `<div class="panel"><h2>Conceptos de gasto ${S.anio.anio}</h2>
+      <p class="ayuda">En los pagos no mensuales, el importe es lo que cuesta <b>cada pago</b>; la aplicación calcula cuánto apartar cada mes hasta el mes de pago. "Mensual variable (con hucha)" sirve para gastos como la luz: apartas una cuota fija y la factura real se cubre con lo ahorrado.</p>
+      <div class="fila-botones" style="margin-bottom:10px"><button type="button" class="btn" data-nuevo-concepto>+ Nuevo concepto</button></div>
+      ${htmlFiltros()}
+      <table class="lista"><thead><tr><th>Concepto</th><th class="ocultar-movil">Partida</th><th class="ocultar-movil">Cuenta</th><th>Frecuencia</th><th class="ocultar-movil">Mes de pago</th>${thDia('num ocultar-movil')}<th class="num">Importe</th><th class="num ocultar-movil">≈ al mes</th></tr></thead><tbody>${filas}</tbody></table></div>`;
+  }
+
+  // ---------- Pestaña Ingresos ----------
+  function htmlIngresos() {
+    const filas = S.anio.ingresos.map(ing => `<tr class="clic" data-editar-ingreso="${ing.id}"><td>${esc(ing.nombre)}</td><td><span class="punto" style="background:${colorCuenta(ing.cuentaId)}"></span>${esc(nombreCuenta(ing.cuentaId))}</td><td class="num">${fmt(ing.importe)}</td><td class="ocultar-movil">${ing.meses.length === 12 ? 'Todos los meses' : ing.meses.map(m => MESES_CORTOS[m - 1]).join(', ')}</td><td class="num">${fmt((Number(ing.importe) || 0) * ing.meses.length / 12)}</td></tr>`).join('');
+    return `<div class="panel"><h2>Ingresos ${S.anio.anio}</h2>
+      <p class="ayuda">Indica en qué meses se cobra cada ingreso. El presupuesto usa la media mensual; la vista de tesorería, lo que entra de verdad cada mes (por ejemplo, las pagas extra en junio y diciembre).</p>
+      <div class="fila-botones" style="margin-bottom:10px"><button type="button" class="btn" data-nuevo-ingreso>+ Nuevo ingreso</button></div>
+      <table class="lista"><thead><tr><th>Ingreso</th><th>Cuenta</th><th class="num">Importe</th><th class="ocultar-movil">Meses</th><th class="num">Media/mes</th></tr></thead><tbody>${filas}</tbody></table></div>`;
+  }
+
+  // ---------- Pestaña Extras ----------
+  function htmlExtras() {
+    const lista = extrasAnio();
+    const fuera = S.anio.extras.length - lista.length;
+    const filas = lista.map(x => `<tr class="clic" data-editar-extra="${x.id}"><td>${esc(x.nombre)}</td><td class="ocultar-movil">${esc(x.partida || '')}</td><td>${fmtFecha(fechaX(x))}</td><td class="ocultar-movil"><span class="punto" style="background:${colorCuenta(x.cuentaId)}"></span>${esc(nombreCuenta(x.cuentaId))}</td><td>${({ previsto: 'Previsto', conocido: 'Conocido', pagado: 'Pagado' })[estadoExtra(x)]}</td><td class="num">${fmt(x.importe)}</td></tr>`).join('');
+    return `<div class="panel"><h2>Extras puntuales ${S.anio.anio}</h2>
+      <p class="ayuda">Gastos que ocurren una vez: un tratamiento, una amortización, la tarjeta de Navidad… Apúntalos como <b>previstos</b>, pásalos a <b>conocidos</b> cuando sepas el importe exacto y a <b>pagados</b> cuando salgan del banco (solo los pagados cuentan en Tesorería). Cuentan en el mes de su fecha de pago. Solo se muestran los de ${S.anio.anio}, desde el 1 de enero.</p>${fuera ? `<p class="ayuda">Hay ${fuera} extra${fuera > 1 ? 's' : ''} con fecha fuera de ${S.anio.anio}; no se muestra${fuera > 1 ? 'n' : ''} ni cuenta${fuera > 1 ? 'n' : ''}.</p>` : ''}
+      <div class="fila-botones" style="margin-bottom:10px"><button type="button" class="btn" data-nuevo-extra>+ Nuevo extra</button></div>
+      <table class="lista"><thead><tr><th>Concepto</th><th class="ocultar-movil">Partida</th><th>Fecha de pago</th><th class="ocultar-movil">Cuenta</th><th>Estado</th><th class="num">Importe</th></tr></thead><tbody>${filas || '<tr><td colspan="6">No hay extras este año.</td></tr>'}</tbody></table></div>`;
+  }
+
+  // ---------- Pestaña Ajustes ----------
+  // ---------- Traspasos entre cuentas ----------
+  function htmlTraspasos() {
+    const a = S.anio.anio;
+    const hoy = new Date().toISOString().slice(0, 10);
+    const fecha = hoy.slice(0, 4) === String(a) ? hoy : a + '-01-01';
+    const cs = S.catalogo.cuentas;
+    const opc = sel => cs.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.nombre)}</option>`).join('');
+    const lista = Calc.traspasosDelAnio(S.anio).sort((x, y) => x.fecha.localeCompare(y.fecha)).map(t =>
+      `<tr class="clic" data-editar-traspaso="${t.id}"><td>${fmtFecha(t.fecha)}</td><td>${esc(nombreCuenta(t.origen))} → ${esc(nombreCuenta(t.destino))}</td><td class="ocultar-movil">${esc(t.nota || '')}</td><td class="num">${fmt(t.importe)}</td></tr>`).join('');
+    return `<div class="panel" id="panelTraspasos"><h2>Traspasos entre cuentas</h2>
+      <p class="ayuda">Elige una fecha y una cuenta para ver el saldo que tendrá ese día. Si aún hay pagos de esos días sin marcar como pagados, verás el <b>estimado</b>. Después indica cuánto traspasar y a qué cuenta. Los traspasos se reflejan en Tesorería y en Simulación.</p>
+      <div class="form-traspaso">
+        <label>Fecha<input type="date" data-tr="fecha" value="${fecha}" min="${a}-01-01" max="${a}-12-31"></label>
+        <label>Cuenta<select data-tr="origen">${opc(cs[0]?.id)}</select></label>
+        <label>Importe a traspasar<input data-tr="importe" inputmode="decimal" autocomplete="off" placeholder="0,00"></label>
+        <label>Traspasar a<select data-tr="destino">${opc(cs[1]?.id || cs[0]?.id)}</select></label>
+        <label class="ancho">Nota (opcional)<input data-tr="nota" placeholder="Ej.: para amortizar el préstamo"></label>
+      </div>
+      <div id="trInfo" class="info-traspaso"></div>
+      <div class="fila-botones"><button type="button" class="btn" data-anadir-traspaso>Añadir traspaso</button></div>
+      ${lista ? `<h3 style="margin:16px 0 6px;font-size:1rem">Traspasos de ${a}</h3><table class="lista"><thead><tr><th>Fecha</th><th>De → A</th><th class="ocultar-movil">Nota</th><th class="num">Importe</th></tr></thead><tbody>${lista}</tbody></table>` : ''}
+    </div>`;
+  }
+
+  /** Lee el formulario de traspaso de Ajustes. */
+  function leerFormTraspaso() {
+    const v = k => (document.querySelector('[data-tr="' + k + '"]') || {}).value || '';
+    return { fecha: v('fecha'), origen: v('origen'), destino: v('destino'), importeTxt: v('importe'), nota: v('nota').trim() };
+  }
+
+  /** Texto con el saldo de una cuenta en una fecha (real o estimado). */
+  function textoSaldo(id, fecha, opciones) {
+    const s = Calc.saldoEnFecha(S.catalogo, S.anio, id, fecha, opciones);
+    const n = s.pendientes.length;
+    const val = n ? s.estimado : s.real;
+    return {
+      valor: val,
+      html: `<b class="${val < 0 ? 'neg' : ''}">${fmt(val)} €</b> ${n
+        ? `<span class="etq" title="${esc(s.pendientes.map(p => fmtFecha(p.fecha) + ' ' + p.nombre + ' ' + fmt(-p.importe) + ' €').join('\n'))}">estimado</span> <span class="sub">incluye ${n} pago${n > 1 ? 's' : ''} aún sin marcar como pagado${n > 1 ? 's' : ''}; con lo ya pagado serían ${fmt(s.real)} €</span>`
+        : '<span class="etq">dato real</span>'}`
+    };
+  }
+
+  /** Actualiza el saldo mostrado en el formulario de traspaso. */
+  function actualizarTraspaso() {
+    const info = document.getElementById('trInfo');
+    if (!info) return;
+    const f = leerFormTraspaso();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f.fecha) || !f.origen) { info.innerHTML = ''; return; }
+    const o = textoSaldo(f.origen, f.fecha), d = textoSaldo(f.destino, f.fecha);
+    const imp = parseNum(f.importeTxt);
+    let html = `<div>Saldo de <b>${esc(nombreCuenta(f.origen))}</b> el ${fmtFecha(f.fecha)}: ${o.html}</div>`;
+    if (f.destino && f.destino !== f.origen) html += `<div>Saldo de <b>${esc(nombreCuenta(f.destino))}</b> ese día: ${d.html}</div>`;
+    if (imp > 0 && f.destino !== f.origen) {
+      const o2 = Calc.r2(o.valor - imp), d2 = Calc.r2(d.valor + imp);
+      html += `<div class="tras">Tras traspasar ${fmt(imp)} €: ${esc(nombreCuenta(f.origen))} <b class="${o2 < 0 ? 'neg' : ''}">${fmt(o2)} €</b> · ${esc(nombreCuenta(f.destino))} <b class="${d2 < 0 ? 'neg' : ''}">${fmt(d2)} €</b></div>`;
+    }
+    info.innerHTML = html;
+  }
+
+  function anadirTraspaso() {
+    const f = leerFormTraspaso();
+    const a = String(S.anio.anio);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f.fecha) || f.fecha.slice(0, 4) !== a) { alert(`Indica una fecha de ${a}.`); return; }
+    if (f.origen === f.destino) { alert('La cuenta de origen y la de destino tienen que ser distintas.'); return; }
+    const imp = parseNum(f.importeTxt);
+    if (!(imp > 0)) { alert('Indica un importe a traspasar mayor que 0.'); return; }
+    S.anio.transferencias.push({ id: nuevoId('t'), fecha: f.fecha, origen: f.origen, destino: f.destino, importe: Calc.r2(imp), nota: f.nota });
+    guardar();
+    estado(`Traspaso de ${fmt(imp)} € añadido`);
+  }
+
+  function dlgTraspaso(id) {
+    const t = S.anio.transferencias.find(x => x.id === id);
+    if (!t) return;
+    const a = S.anio.anio;
+    abrirDialogo(`
+      <h2>Traspaso</h2>
+      <div class="dos">
+        <label>Fecha<input type="date" name="fecha" value="${t.fecha}" min="${a}-01-01" max="${a}-12-31"></label>
+        <label>Importe<input name="importe" inputmode="decimal" value="${t.importe}"></label>
+      </div>
+      <div class="dos">
+        <label>De<select name="origen">${optCuentas(t.origen, false)}</select></label>
+        <label>A<select name="destino">${optCuentas(t.destino, false)}</select></label>
+      </div>
+      <label>Nota<input name="nota" value="${esc(t.nota || '')}"></label>
+      <div class="info" data-info-tr></div>
+      <div class="acciones">
+        <button type="button" class="btn peligro izq" data-accion="borrar">Borrar</button>
+        <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
+        <button type="button" class="btn" data-accion="guardar">Guardar</button>
+      </div>`, {
+      borrar: () => {
+        if (!confirm('¿Borrar este traspaso?')) return false;
+        S.anio.transferencias = S.anio.transferencias.filter(x => x.id !== id);
+        guardar();
+      },
+      guardar: d => {
+        const imp = leerImporte(d.importe, true);
+        if (imp === undefined) return false;
+        if (!(imp > 0)) { alert('El importe tiene que ser mayor que 0.'); return false; }
+        if (!d.fecha || d.fecha.slice(0, 4) !== String(a)) { alert(`Indica una fecha de ${a}.`); return false; }
+        if (d.origen === d.destino) { alert('La cuenta de origen y la de destino tienen que ser distintas.'); return false; }
+        Object.assign(t, { fecha: d.fecha, importe: imp, origen: d.origen, destino: d.destino, nota: d.nota.trim() });
+        guardar();
+      }
+    });
+    // Saldo de la cuenta de origen ese día, sin contar este traspaso.
+    const info = dlgForm.querySelector('[data-info-tr]');
+    const pinta = () => {
+      if (!info.isConnected) return; // el formulario del diálogo se reutiliza
+      const fd = dlgForm.querySelector('[name=fecha]').value, o = dlgForm.querySelector('[name=origen]').value;
+      info.innerHTML = /^\d{4}-\d{2}-\d{2}$/.test(fd) ? `Saldo de <b>${esc(nombreCuenta(o))}</b> el ${fmtFecha(fd)} antes de este traspaso: ${textoSaldo(o, fd, { sinTraspaso: id }).html}` : '';
+    };
+    dlgForm.addEventListener('change', pinta);
+    pinta();
+  }
+
+  /** Dónde se guardan los datos y cómo conectar con OneDrive. */
+  function htmlAlmacen() {
+    if (Storage.enOneDrive()) {
+      const c = OneDrive.carpeta;
+      return `<p>Los datos se guardan en <b>OneDrive</b>, en la carpeta <b>${esc(c.nombre)}</b>${c.propia ? ' de tu OneDrive' : ' que te han compartido'}. Cada día se guarda una copia en su subcarpeta «copias».</p>
+        ${c.propia ? `<p class="ayuda">Para compartirla con tu pareja: en OneDrive, pulsa «Compartir» sobre la carpeta «${esc(c.nombre)}», escribe el correo de su cuenta Microsoft y deja el permiso para editar. Después, en su móvil u ordenador, que abra esta aplicación, entre con su cuenta y pegue el enlace que le llegue.</p>` : ''}
+        <div class="fila-botones" style="margin-bottom:10px"><button type="button" class="btn sec" data-od="carpeta">Cambiar de carpeta</button><button type="button" class="btn sec" data-od="desconectar">Cerrar la sesión de Microsoft</button></div>`;
+    }
+    if (!Auth.configurado()) return '<p class="ayuda">Los datos se guardan en este navegador. La conexión con OneDrive todavía no está configurada.</p>';
+    if (!Auth.disponible()) return '<p class="ayuda">Los datos se guardan en este navegador. Para conectar con OneDrive, abre la aplicación desde su dirección web.</p>';
+    return '<p>Los datos se guardan en <b>este navegador</b>.</p><div class="fila-botones" style="margin-bottom:10px"><button type="button" class="btn" data-od="conectar">Conectar con OneDrive</button></div>';
+  }
+
+  function htmlAjustes() {
+    const cuentas = S.catalogo.cuentas.map(c => `<tr class="clic" data-editar-cuenta="${c.id}"><td><span class="punto" style="background:${c.color}"></span>${esc(c.nombre)}</td><td class="num">${fmt(Number(S.anio.saldosIniciales[c.id]) || 0)}</td></tr>`).join('');
+    const chips = (lista, tipo) => lista.map((p, k) => `<span class="chip">${esc(p)}<button type="button" data-quitar-${tipo}="${k}" aria-label="Quitar ${esc(p)}">×</button></span>`).join('');
+    return `
+      <div class="panel"><h2>Cuentas</h2>
+        <p class="ayuda">El saldo inicial es lo que hay en la cuenta el 1 de enero de ${S.anio.anio}; la vista de tesorería parte de él.</p>
+        <table class="lista"><thead><tr><th>Cuenta</th><th class="num">Saldo a 1 de enero</th></tr></thead><tbody>${cuentas}</tbody></table>
+        <div class="fila-botones" style="margin-top:10px"><button type="button" class="btn" data-nueva-cuenta>+ Nueva cuenta</button></div></div>
+      ${htmlTraspasos()}
+      <div class="panel"><h2>Partidas</h2><div class="chips">${chips(S.catalogo.partidas, 'partida')}</div>
+        <div class="fila-botones"><button type="button" class="btn sec" data-nueva-partida>+ Añadir partida</button></div></div>
+      <div class="panel"><h2>Formas de pago</h2><div class="chips">${chips(S.catalogo.modosPago, 'modo')}</div>
+        <div class="fila-botones"><button type="button" class="btn sec" data-nuevo-modo>+ Añadir forma de pago</button></div></div>
+      <div class="panel"><h2>Años</h2>
+        <p class="ayuda">"Crear año siguiente" copia conceptos e ingresos, y arrastra el saldo de las huchas y de las cuentas a final de año.</p>
+        <div class="fila-botones"><button type="button" class="btn" data-crear-anio>Crear ${S.anio.anio + 1}</button></div></div>
+      <div class="panel"><h2>Datos</h2>
+        ${htmlAlmacen()}
+        <div class="fila-botones">
+          <button type="button" class="btn sec" data-exportar>Descargar copia (JSON)</button>
+          <label class="btn sec" style="display:inline-block">Cargar copia (JSON)<input type="file" accept=".json,application/json" data-importar hidden></label>
+          ${Storage.enOneDrive() ? '' : '<button type="button" class="btn peligro" data-reset>Volver a los datos de prueba</button>'}
+        </div></div>`;
+  }
+
+  // ---------- Diálogos ----------
+  const dlg = $('#dlg');
+  const dlgForm = $('#dlgForm');
+  let dlgAcciones = {};
+
+  function abrirDialogo(html, acciones) {
+    dlgForm.innerHTML = html;
+    dlgAcciones = acciones;
+    dlg.showModal();
+    const primero = dlgForm.querySelector('input:not([type=checkbox]):not([type=hidden]), select');
+    if (primero && window.matchMedia('(min-width: 761px)').matches) primero.focus();
+  }
+  dlgForm.addEventListener('click', e => {
+    const b = e.target.closest('button[data-accion]');
+    if (!b) return;
+    e.preventDefault();
+    const fn = dlgAcciones[b.dataset.accion];
+    if (!fn) { dlg.close(); return; }
+    const datos = Object.fromEntries(new FormData(dlgForm).entries());
+    dlgForm.querySelectorAll('input[type=checkbox]').forEach(cb => { if (!cb.name.endsWith('[]')) datos[cb.name] = cb.checked; });
+    datos._meses = [...dlgForm.querySelectorAll('input[name="meses[]"]:checked')].map(cb => Number(cb.value));
+    if (fn(datos) !== false) dlg.close();
+  });
+  dlgForm.addEventListener('submit', e => {
+    e.preventDefault();
+    const b = dlgForm.querySelector('button[data-accion="guardar"]');
+    if (b) b.click();
+  });
+
+  const opciones = (lista, actual) => lista.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(actual) ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  const optCuentas = (actual, conVacia = true) => opciones((conVacia ? [['', 'Sin asignar']] : []).concat(S.catalogo.cuentas.map(c => [c.id, c.nombre])), actual);
+  const optMeses = actual => opciones(MESES.map((n, i) => [i + 1, n]), actual);
+  const optPartidas = actual => {
+    const l = S.catalogo.partidas.includes(actual) || !actual ? S.catalogo.partidas : S.catalogo.partidas.concat([actual]);
+    return opciones(l.map(p => [p, p]), actual);
+  };
+  const leerImporte = (txt, obligatorio) => {
+    const n = parseNum(txt);
+    if (Number.isNaN(n)) { alert('El importe no es un número válido.'); return undefined; }
+    if (n === null && obligatorio) { alert('Indica un importe.'); return undefined; }
+    return n;
+  };
+
+  /** Selector "conocido / pagado" para un importe escrito a mano. */
+  const selEstado = (pagado, ayuda = true) => `<label>Este importe está<select name="estado">
+      <option value="conocido" ${pagado ? '' : 'selected'}>Conocido (aún sin pagar)</option>
+      <option value="pagado" ${pagado ? 'selected' : ''}>Pagado (ya ha salido del banco)</option></select></label>${ayuda ? '<p class="ayuda" style="margin:0">Solo los pagados cuentan en Tesorería.</p>' : ''}`;
+
+  function setValor(conceptoId, m, cambios) {
+    const v = S.anio.valores[conceptoId] = S.anio.valores[conceptoId] || {};
+    const e = Object.assign({}, v[m] || {}, cambios);
+    if (e.real === null || e.real === undefined || e.real === '') delete e.real;
+    if (!e.pausa) delete e.pausa;
+    if (!e.pagado || e.real === undefined) delete e.pagado;
+    if (Object.keys(e).length) v[m] = e; else delete v[m];
+    if (!Object.keys(v).length) delete S.anio.valores[conceptoId];
+  }
+
+  function dlgCelda(id, m) {
+    const c = S.anio.conceptos.find(x => x.id === id);
+    const r = S.calc.conceptos[id].meses[m - 1];
+    const e = (S.anio.valores[id] || {})[m] || {};
+    let etiqueta = 'Importe real o seguro de este mes', previsto = Number(c.importe) || 0, info = '';
+    // Los meses en que solo se aparta dinero a la hucha no son un pago: no se pueden marcar como pagados.
+    const conPago = !usaHucha(c) || r.esPago;
+    if (usaHucha(c)) {
+      if (r.esPago) {
+        if (c.frecuencia === 'MH') {
+          etiqueta = 'Factura real de este mes';
+          info = `Cuota fija: ${fmt(r.aportacion)} €. La hucha no cubre: <b>${fmt(r.faltante)} €</b>. Hucha tras este mes: <b>${fmt(r.hucha)} €</b>.`;
+        } else {
+          etiqueta = 'Pago real de este mes';
+          info = `Mes de pago. Ya apartado: <b>${fmt(r.cubierto + r.hucha)} €</b>.<br>
+            Falta por cubrir: <b>${fmt(r.faltante)} €</b>.`;
+        }
+      } else {
+        etiqueta = 'Aportación real a la hucha este mes';
+        previsto = Calc.r2(Math.max(0, (Number(c.importe) || 0) - (r.hucha - r.aportacion)) / Calc.mesesHastaPago(c, m));
+        info = `Este mes se aparta dinero para el pago de ${MESES[(c.mesPago || 1) - 1]}. Si apartas menos, los meses siguientes compensan solos. Hucha tras este mes: <b>${fmt(r.hucha)} €</b>.`;
+      }
+    } else if (c.frecuencia === 'V') {
+      etiqueta = 'Gasto de este mes';
+      previsto = 0;
+      info = 'Gasto variable: no tiene presupuesto. Escribe lo que se ha gastado.';
+    }
+    abrirDialogo(`
+      <h2>${esc(c.nombre)} · ${MESES[m - 1]}</h2>
+      ${info ? `<div class="info">${info}</div>` : ''}
+      <label>${etiqueta}<input name="real" inputmode="decimal" autocomplete="off" value="${e.real ?? ''}" placeholder="Previsto: ${fmt(previsto)}"></label>
+      ${conPago ? selEstado(!!e.pagado) : ''}
+      <label class="check"><input type="checkbox" name="pausa" ${e.pausa ? 'checked' : ''}> En pausa este mes (no se paga ni se aparta nada)</label>
+      <div class="acciones">
+        <button type="button" class="btn sec izq" data-accion="previsto">Volver a lo previsto</button>
+        <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
+        <button type="button" class="btn" data-accion="guardar">Guardar</button>
+      </div>`, {
+      previsto: () => { setValor(id, m, { real: null, pausa: false, pagado: false }); guardar(); },
+      guardar: d => {
+        const n = leerImporte(d.real, false);
+        if (n === undefined) return false;
+        setValor(id, m, { real: n, pausa: d.pausa, pagado: conPago && d.estado === 'pagado' });
+        guardar();
+      }
+    });
+  }
+
+  function dlgIngresoMes(id, m) {
+    const ing = S.anio.ingresos.find(x => x.id === id);
+    const r = calcularIngreso(ing, S.anio, m);
+    const e = ((S.anio.ingresosValores[id] || {})[m]) || {};
+    abrirDialogo(`
+      <h2>${esc(ing.nombre)} · ${MESES[m - 1]}</h2>
+      <label>Importe real cobrado<input name="real" inputmode="decimal" value="${e.real ?? ''}" placeholder="Previsto: ${fmt(r.toca ? ing.importe : 0)}"></label>
+      <div class="acciones">
+        <button type="button" class="btn sec izq" data-accion="previsto">Volver a lo previsto</button>
+        <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
+        <button type="button" class="btn" data-accion="guardar">Guardar</button>
+      </div>`, {
+      previsto: () => { if (S.anio.ingresosValores[id]) delete S.anio.ingresosValores[id][m]; guardar(); },
+      guardar: d => {
+        const n = leerImporte(d.real, false);
+        if (n === undefined) return false;
+        const v = S.anio.ingresosValores[id] = S.anio.ingresosValores[id] || {};
+        if (n === null) delete v[m]; else v[m] = { real: n };
+        guardar();
+      }
+    });
+  }
+
+  function dlgConcepto(id) {
+    const c = id ? S.anio.conceptos.find(x => x.id === id) : { nombre: '', partida: S.catalogo.partidas[0], cuentaId: S.catalogo.cuentas[0]?.id, frecuencia: 'M', mesPago: S.mes, dia: 1, importe: '', modoPago: S.catalogo.modosPago[0], pendiente: false, notas: '' };
+    const huchaIni = id ? (S.anio.huchasIniciales[id] ?? '') : '';
+    abrirDialogo(`
+      <h2>${id ? 'Editar concepto' : 'Nuevo concepto'}</h2>
+      <label>Nombre<input name="nombre" required value="${esc(c.nombre)}"></label>
+      <div class="dos">
+        <label>Partida<select name="partida">${optPartidas(c.partida)}</select></label>
+        <label>Cuenta<select name="cuentaId">${optCuentas(c.cuentaId)}</select></label>
+      </div>
+      <div class="dos">
+        <label>Frecuencia<select name="frecuencia" data-frec>${opciones(Object.entries(FRECUENCIAS).map(([k, f]) => [k, f.nombre]), c.frecuencia)}</select></label>
+        <label data-solo-periodico>Mes del primer pago del año<select name="mesPago">${optMeses(c.mesPago || 1)}</select></label>
+      </div>
+      <div class="dos">
+        <label><span data-etq-importe>Importe</span><input name="importe" inputmode="decimal" value="${c.importe ?? ''}"></label>
+        <label>Día de cargo<input name="dia" inputmode="numeric" value="${c.dia ?? ''}"></label>
+      </div>
+      <div class="dos">
+        <label>Forma de pago<select name="modoPago">${opciones(S.catalogo.modosPago.map(p => [p, p]), c.modoPago)}</select></label>
+        <label data-solo-hucha>Hucha a 1 de enero<input name="huchaIni" inputmode="decimal" value="${huchaIni}" placeholder="0,00"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="pendiente" ${c.pendiente ? 'checked' : ''}> Pendiente de datos (mostrar aviso)</label>
+      <label>Notas<input name="notas" value="${esc(c.notas || '')}"></label>
+      <div class="acciones">
+        ${id ? '<button type="button" class="btn peligro izq" data-accion="borrar">Borrar</button>' : ''}
+        <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
+        <button type="button" class="btn" data-accion="guardar">Guardar</button>
+      </div>`, {
+      borrar: () => {
+        if (!confirm(`¿Borrar "${c.nombre}" y todos sus valores de ${S.anio.anio}?`)) return false;
+        S.anio.conceptos = S.anio.conceptos.filter(x => x.id !== id);
+        delete S.anio.valores[id];
+        delete S.anio.huchasIniciales[id];
+        guardar();
+      },
+      guardar: d => {
+        if (!d.nombre.trim()) { alert('Indica un nombre.'); return false; }
+        const imp = leerImporte(d.importe, false);
+        const hi = leerImporte(d.huchaIni, false);
+        if (imp === undefined || hi === undefined) return false;
+        const obj = id ? c : { id: nuevoId('c') };
+        Object.assign(obj, {
+          nombre: d.nombre.trim(), partida: d.partida, cuentaId: d.cuentaId, frecuencia: d.frecuencia,
+          mesPago: Number(d.mesPago), dia: Number(d.dia) || '', importe: imp ?? 0, modoPago: d.modoPago,
+          pendiente: d.pendiente, notas: d.notas.trim()
+        });
+        if (!id) S.anio.conceptos.push(obj);
+        if (usaHucha(obj) && hi) S.anio.huchasIniciales[obj.id] = hi; else delete S.anio.huchasIniciales[obj.id];
+        guardar();
+      }
+    });
+    const ajustar = () => {
+      const f = dlgForm.querySelector('[data-frec]').value;
+      const periodico = ['T', 'C', 'S', 'A'].includes(f);
+      dlgForm.querySelector('[data-solo-periodico]').style.visibility = periodico ? 'visible' : 'hidden';
+      dlgForm.querySelector('[data-solo-hucha]').style.visibility = (periodico || f === 'MH') ? 'visible' : 'hidden';
+      dlgForm.querySelector('[data-etq-importe]').textContent =
+        periodico ? 'Importe de cada pago' : f === 'MH' ? 'Cuota mensual fija' : f === 'V' ? 'Importe (no se usa)' : 'Importe mensual';
+    };
+    dlgForm.querySelector('[data-frec]').addEventListener('change', ajustar);
+    ajustar();
+  }
+
+  function dlgIngreso(id) {
+    const ing = id ? S.anio.ingresos.find(x => x.id === id) : { nombre: '', cuentaId: S.catalogo.cuentas[0]?.id, importe: '', meses: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] };
+    abrirDialogo(`
+      <h2>${id ? 'Editar ingreso' : 'Nuevo ingreso'}</h2>
+      <label>Nombre<input name="nombre" value="${esc(ing.nombre)}"></label>
+      <div class="dos">
+        <label>Cuenta<select name="cuentaId">${optCuentas(ing.cuentaId, false)}</select></label>
+        <label>Importe<input name="importe" inputmode="decimal" value="${ing.importe}"></label>
+      </div>
+      <label>Día de cobro<input name="dia" inputmode="numeric" value="${ing.dia ?? 1}"></label>
+      <label>Meses en que se cobra</label>
+      <div class="meses-check">${MESES_CORTOS.map((n, i) => `<label><input type="checkbox" name="meses[]" value="${i + 1}" ${ing.meses.includes(i + 1) ? 'checked' : ''}>${n}</label>`).join('')}</div>
+      <div class="acciones">
+        ${id ? '<button type="button" class="btn peligro izq" data-accion="borrar">Borrar</button>' : ''}
+        <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
+        <button type="button" class="btn" data-accion="guardar">Guardar</button>
+      </div>`, {
+      borrar: () => {
+        if (!confirm(`¿Borrar el ingreso "${ing.nombre}"?`)) return false;
+        S.anio.ingresos = S.anio.ingresos.filter(x => x.id !== id);
+        delete S.anio.ingresosValores[id];
+        guardar();
+      },
+      guardar: d => {
+        const imp = leerImporte(d.importe, true);
+        if (imp === undefined) return false;
+        if (!d.nombre.trim()) { alert('Indica un nombre.'); return false; }
+        const obj = id ? ing : { id: nuevoId('i') };
+        Object.assign(obj, { nombre: d.nombre.trim(), cuentaId: d.cuentaId, importe: imp, meses: d._meses, dia: Math.min(31, Math.max(1, Number(d.dia) || 1)) });
+        if (!id) S.anio.ingresos.push(obj);
+        guardar();
+      }
+    });
+  }
+
+  /** Fecha propuesta para un extra nuevo del mes m: hoy si cae en ese mes; si no, el día 1. */
+  function fechaPorDefecto(m) {
+    const h = new Date();
+    if (h.getFullYear() === S.anio.anio && h.getMonth() + 1 === m) return `${S.anio.anio}-${String(m).padStart(2, '0')}-${String(h.getDate()).padStart(2, '0')}`;
+    return `${S.anio.anio}-${String(m).padStart(2, '0')}-01`;
+  }
+  /** La fecha de un extra tiene que caer dentro del año abierto. */
+  function validarFecha(v) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) { alert('Indica la fecha de pago.'); return null; }
+    const a = String(S.anio.anio);
+    if (v < a + '-01-01') { alert(`La fecha es anterior al 1 de enero de ${a}. Solo se apuntan extras a partir de esa fecha.`); return null; }
+    if (v > a + '-12-31') { alert(`La fecha es de ${v.slice(0, 4)}. Apúntalo en ese año.`); return null; }
+    return v;
+  }
+
+  function dlgExtra(id, mesPorDefecto) {
+    const x = id ? S.anio.extras.find(e => e.id === id) : { nombre: '', partida: 'Extras', cuentaId: S.catalogo.cuentas[0]?.id, fecha: fechaPorDefecto(mesPorDefecto || S.mes), importe: '', real: false };
+    abrirDialogo(`
+      <h2>${id ? 'Editar extra' : 'Nuevo extra puntual'}</h2>
+      <label>Concepto<input name="nombre" value="${esc(x.nombre)}"></label>
+      <div class="dos">
+        <label>Fecha de pago<input type="date" name="fecha" value="${id ? fechaX(x) : x.fecha}" min="${S.anio.anio}-01-01" max="${S.anio.anio}-12-31" required></label>
+        <label>Importe<input name="importe" inputmode="decimal" value="${x.importe}"></label>
+      </div>
+      <div class="dos">
+        <label>Partida<select name="partida">${optPartidas(x.partida)}</select></label>
+        <label>Cuenta<select name="cuentaId">${optCuentas(x.cuentaId)}</select></label>
+      </div>
+      <label>Estado<select name="estado">
+        <option value="previsto" ${estadoExtra(x) === 'previsto' ? 'selected' : ''}>Previsto (importe aproximado)</option>
+        <option value="conocido" ${estadoExtra(x) === 'conocido' ? 'selected' : ''}>Conocido (aún sin pagar)</option>
+        <option value="pagado" ${estadoExtra(x) === 'pagado' ? 'selected' : ''}>Pagado (ya ha salido del banco)</option></select></label>
+      <p class="ayuda" style="margin:0">Solo los pagados cuentan en Tesorería.</p>
+      <div class="acciones">
+        ${id ? '<button type="button" class="btn peligro izq" data-accion="borrar">Borrar</button>' : ''}
+        <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
+        <button type="button" class="btn" data-accion="guardar">Guardar</button>
+      </div>`, {
+      borrar: () => {
+        if (!confirm(`¿Borrar el extra "${x.nombre}"?`)) return false;
+        S.anio.extras = S.anio.extras.filter(e => e.id !== id);
+        guardar();
+      },
+      guardar: d => {
+        const imp = leerImporte(d.importe, true);
+        if (imp === undefined) return false;
+        if (!d.nombre.trim()) { alert('Indica un concepto.'); return false; }
+        const fecha = validarFecha(d.fecha);
+        if (!fecha) return false;
+        const obj = id ? x : { id: nuevoId('x') };
+        Object.assign(obj, { nombre: d.nombre.trim(), fecha, mes: Number(fecha.slice(5, 7)), importe: imp, partida: d.partida, cuentaId: d.cuentaId, real: d.estado !== 'previsto', pagado: d.estado === 'pagado' });
+        if (!id) S.anio.extras.push(obj);
+        guardar();
+      }
+    });
+  }
+
+  function dlgRapido() {
+    const grupos = gruposConceptos().map(([p, l]) => `<optgroup label="${esc(p)}">${l.map(c => `<option value="${c.id}">${esc(c.nombre)}</option>`).join('')}</optgroup>`).join('');
+    abrirDialogo(`
+      <h2>Apuntar un gasto</h2>
+      <label>¿Qué es?<select name="concepto" data-rapido><option value="">— Gasto extra puntual —</option>${grupos}</select></label>
+      <div class="dos">
+        <label data-solo-concepto>Mes<select name="mes">${optMeses(S.mes)}</select></label>
+        <label data-solo-extra>Fecha de pago<input type="date" name="fecha" value="${fechaPorDefecto(S.mes)}" min="${S.anio.anio}-01-01" max="${S.anio.anio}-12-31"></label>
+        <label>Importe<input name="importe" inputmode="decimal" autocomplete="off"></label>
+      </div>
+      ${selEstado(true, false)}
+      <div data-solo-extra>
+        <label>Descripción<input name="nombre" placeholder="Ej.: reparación lavadora"></label>
+        <div class="dos" style="margin-top:10px">
+          <label>Partida<select name="partida">${optPartidas('Extras')}</select></label>
+          <label>Cuenta<select name="cuentaId">${optCuentas(S.catalogo.cuentas[0]?.id)}</select></label>
+        </div>
+      </div>
+      <div class="acciones">
+        <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
+        <button type="button" class="btn" data-accion="guardar">Guardar</button>
+      </div>`, {
+      guardar: d => {
+        const imp = leerImporte(d.importe, true);
+        if (imp === undefined) return false;
+        if (d.concepto) {
+          setValor(d.concepto, Number(d.mes), { real: imp, pausa: false, pagado: d.estado === 'pagado' });
+        } else {
+          if (!d.nombre.trim()) { alert('Indica una descripción.'); return false; }
+          const fecha = validarFecha(d.fecha);
+          if (!fecha) return false;
+          S.anio.extras.push({ id: nuevoId('x'), nombre: d.nombre.trim(), fecha, mes: Number(fecha.slice(5, 7)), importe: imp, partida: d.partida, cuentaId: d.cuentaId, real: true, pagado: d.estado === 'pagado' });
+        }
+        guardar();
+      }
+    });
+    const sel = dlgForm.querySelector('[data-rapido]');
+    const ajustar = () => {
+      dlgForm.querySelectorAll('[data-solo-extra]').forEach(el => { el.style.display = sel.value ? 'none' : ''; });
+      dlgForm.querySelectorAll('[data-solo-concepto]').forEach(el => { el.style.display = sel.value ? '' : 'none'; });
+    };
+    sel.addEventListener('change', ajustar);
+    ajustar();
+  }
+
+  function dlgCuenta(id) {
+    const c = id ? cuenta(id) : { nombre: '', color: '#0ea5e9' };
+    abrirDialogo(`
+      <h2>${id ? 'Editar cuenta' : 'Nueva cuenta'}</h2>
+      <label>Nombre<input name="nombre" value="${esc(c.nombre)}"></label>
+      <div class="dos">
+        <label>Color<input type="color" name="color" value="${c.color}"></label>
+        <label>Saldo a 1 de enero de ${S.anio.anio}<input name="saldo" inputmode="decimal" value="${id ? (S.anio.saldosIniciales[id] ?? '') : ''}"></label>
+      </div>
+      <div class="acciones">
+        ${id ? '<button type="button" class="btn peligro izq" data-accion="borrar">Borrar</button>' : ''}
+        <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
+        <button type="button" class="btn" data-accion="guardar">Guardar</button>
+      </div>`, {
+      borrar: () => {
+        const usada = S.anio.conceptos.some(x => x.cuentaId === id) || S.anio.ingresos.some(x => x.cuentaId === id) || S.anio.extras.some(x => x.cuentaId === id) || S.anio.transferencias.some(x => x.origen === id || x.destino === id);
+        if (usada) { alert('Esta cuenta se usa en conceptos, ingresos o extras. Cámbialos de cuenta antes de borrarla.'); return false; }
+        if (!confirm(`¿Borrar la cuenta "${c.nombre}"?`)) return false;
+        S.catalogo.cuentas = S.catalogo.cuentas.filter(x => x.id !== id);
+        delete S.anio.saldosIniciales[id];
+        guardar();
+      },
+      guardar: d => {
+        if (!d.nombre.trim()) { alert('Indica un nombre.'); return false; }
+        const saldo = leerImporte(d.saldo, false);
+        if (saldo === undefined) return false;
+        const obj = id ? c : { id: nuevoId('k') };
+        Object.assign(obj, { nombre: d.nombre.trim(), color: d.color });
+        if (!id) S.catalogo.cuentas.push(obj);
+        if (saldo === null) delete S.anio.saldosIniciales[obj.id]; else S.anio.saldosIniciales[obj.id] = saldo;
+        guardar();
+      }
+    });
+  }
+
+  function dlgTexto(titulo, alGuardar) {
+    abrirDialogo(`<h2>${esc(titulo)}</h2><label>Nombre<input name="t"></label>
+      <div class="acciones"><button type="button" class="btn sec" data-accion="cancelar">Cancelar</button><button type="button" class="btn" data-accion="guardar">Añadir</button></div>`, {
+      guardar: d => { const t = d.t.trim(); if (!t) return false; alGuardar(t); guardar(); }
+    });
+  }
+
+  // ---------- Eventos ----------
+  function conectarEventos() {
+    $('#selAnio').addEventListener('change', e => abrirAnio(Number(e.target.value)));
+    document.querySelectorAll('[data-vista]').forEach(b => b.addEventListener('click', () => {
+      S.vista = b.dataset.vista; localStorage.setItem('ui:vista', S.vista); render();
+    }));
+    document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { S.tab = b.dataset.tab; render(); }));
+    $('#fab').addEventListener('click', dlgRapido);
+
+    const main = $('#main');
+    main.addEventListener('click', e => {
+      const t = e.target;
+      const q = sel => t.closest(sel);
+      let el;
+      if ((el = q('[data-od]'))) return accionOneDrive(el.dataset.od);
+      if (q('[data-ordenar-dia]')) return alternarOrden();
+      if (q('[data-anadir-traspaso]')) return anadirTraspaso();
+      if ((el = q('[data-editar-traspaso]'))) { e.preventDefault(); return dlgTraspaso(el.dataset.editarTraspaso); }
+      if (q('[data-quitar-filtros]')) { F.cuenta = F.frec = F.importe = ''; return ponerFiltro('cuenta', ''); }
+      if ((el = q('[data-plegar]'))) return alternarPlegado(el.dataset.plegar);
+      if ((el = q('[data-editar-concepto]'))) { e.preventDefault(); return dlgConcepto(el.dataset.editarConcepto); }
+      if ((el = q('[data-editar-extra]'))) { e.preventDefault(); return dlgExtra(el.dataset.editarExtra); }
+      if ((el = q('[data-concepto][data-mes]'))) return dlgCelda(el.dataset.concepto, Number(el.dataset.mes));
+      if ((el = q('[data-ingreso][data-mes]'))) return dlgIngresoMes(el.dataset.ingreso, Number(el.dataset.mes));
+      if ((el = q('[data-editar-ingreso]'))) return dlgIngreso(el.dataset.editarIngreso);
+      if ((el = q('[data-editar-cuenta]'))) return dlgCuenta(el.dataset.editarCuenta);
+      if ((el = q('[data-mes-nav]'))) { S.mes = ((S.mes - 1 + Number(el.dataset.mesNav) + 12) % 12) + 1; return render(); }
+      if (q('[data-nuevo-concepto]')) return dlgConcepto(null);
+      if (q('[data-nuevo-ingreso]')) return dlgIngreso(null);
+      if (q('[data-nuevo-extra]')) return dlgExtra(null);
+      if (q('[data-nueva-cuenta]')) return dlgCuenta(null);
+      if (q('[data-nueva-partida]')) return dlgTexto('Nueva partida', t2 => { if (!S.catalogo.partidas.includes(t2)) S.catalogo.partidas.push(t2); });
+      if (q('[data-nuevo-modo]')) return dlgTexto('Nueva forma de pago', t2 => { if (!S.catalogo.modosPago.includes(t2)) S.catalogo.modosPago.push(t2); });
+      if ((el = q('[data-quitar-partida]'))) { S.catalogo.partidas.splice(Number(el.dataset.quitarPartida), 1); return guardar(); }
+      if ((el = q('[data-quitar-modo]'))) { S.catalogo.modosPago.splice(Number(el.dataset.quitarModo), 1); return guardar(); }
+      if (q('[data-crear-anio]')) return crearAnio();
+      if (q('[data-exportar]')) return exportar();
+      if (q('[data-reset]')) return reset();
+    });
+    document.addEventListener('visibilitychange', comprobarCambios);
+    window.addEventListener('focus', comprobarCambios);
+    main.addEventListener('input', e => { if (e.target.matches('[data-tr]')) actualizarTraspaso(); });
+    main.addEventListener('change', e => {
+      if (e.target.matches('[data-importar]')) importar(e.target.files[0]);
+      if (e.target.matches('[data-filtro]')) ponerFiltro(e.target.dataset.filtro, e.target.value);
+      if (e.target.matches('[data-tr]')) actualizarTraspaso();
+    });
+
+    // Deslizar para cambiar de mes en el móvil.
+    let x0 = null, y0 = null;
+    main.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+    main.addEventListener('touchend', e => {
+      if (x0 === null || S.tab !== 'meses') return;
+      const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+      x0 = null;
+      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+        S.mes = ((S.mes - 1 + (dx < 0 ? 1 : -1) + 12) % 12) + 1;
+        render();
+      }
+    });
+  }
+
+  async function crearAnio() {
+    const sig = S.anio.anio + 1;
+    if (S.anios.includes(sig)) { alert(`${sig} ya existe.`); return; }
+    if (!confirm(`¿Crear ${sig} a partir de ${S.anio.anio}? Se copiarán conceptos e ingresos y se arrastrarán los saldos de huchas y cuentas.`)) return;
+    const nuevo = crearAnioSiguiente(S.catalogo, S.anio);
+    await Storage.guardarAnio(nuevo);
+    S.anios = await Storage.aniosDisponibles();
+    await abrirAnio(sig);
+  }
+
+  async function exportar() {
+    const datos = await Storage.exportarTodo();
+    const blob = new Blob([JSON.stringify(datos, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `presupuesto-copia-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  async function importar(file) {
+    if (!file) return;
+    try {
+      const obj = JSON.parse(await file.text());
+      if (!confirm(Storage.enOneDrive() ? 'Esto sustituirá TODOS los datos de OneDrive (también los que ve tu pareja) por los de la copia. ¿Continuar?' : 'Esto sustituirá todos los datos de este navegador por los de la copia. ¿Continuar?')) return;
+      await Storage.importarTodo(obj);
+      S.catalogo = await Storage.leerCatalogo();
+      S.anios = await Storage.aniosDisponibles();
+      await abrirAnio(S.anios[S.anios.length - 1]);
+      estado('Copia cargada');
+    } catch (e) {
+      alert('No se ha podido cargar la copia: ' + e.message);
+    }
+  }
+
+  async function reset() {
+    if (!confirm('Se borrarán los datos de este navegador y se cargarán los datos de prueba. ¿Continuar?')) return;
+    await Storage.borrarTodo();
+    localStorage.removeItem('ui:anio');
+    location.reload();
+  }
+
+  iniciar().catch(e => { document.body.insertAdjacentHTML('beforeend', `<p style="padding:16px;color:#b91c1c">Error al iniciar: ${esc(e.message)}</p>`); });
+})();

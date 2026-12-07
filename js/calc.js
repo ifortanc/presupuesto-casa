@@ -1,0 +1,325 @@
+/* Motor de cálculo del presupuesto. Sin dependencias del DOM. */
+(function (global) {
+  'use strict';
+
+  const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio',
+    'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+  const MESES_CORTOS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
+  // Frecuencias. "periodo" = meses entre pagos.
+  const FRECUENCIAS = {
+    M:  { nombre: 'Mensual', periodo: 1 },
+    MH: { nombre: 'Mensual variable (con hucha)', periodo: 1 },
+    T:  { nombre: 'Trimestral', periodo: 3 },
+    C:  { nombre: 'Cuatrimestral', periodo: 4 },
+    S:  { nombre: 'Semestral', periodo: 6 },
+    A:  { nombre: 'Anual', periodo: 12 },
+    V:  { nombre: 'Variable (sin presupuesto)', periodo: 0 }
+  };
+
+  const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
+  const mod = (a, n) => ((a % n) + n) % n;
+
+  function usaHucha(c) {
+    return ['MH', 'T', 'C', 'S', 'A'].includes(c.frecuencia);
+  }
+
+  /** ¿Es m (1..12) un mes de pago del concepto? */
+  function esMesPago(c, m) {
+    if (c.frecuencia === 'M' || c.frecuencia === 'MH') return true;
+    if (c.frecuencia === 'V') return false;
+    const p = FRECUENCIAS[c.frecuencia].periodo;
+    return mod(m - (c.mesPago || 1), p) === 0;
+  }
+
+  /** Meses que quedan desde m hasta el próximo pago, ambos incluidos. */
+  function mesesHastaPago(c, m) {
+    const p = FRECUENCIAS[c.frecuencia].periodo;
+    return mod((c.mesPago || 1) - m, p) + 1;
+  }
+
+  /** Lo que supone el concepto al mes (lo que se aparta), como la columna Importe del Excel. */
+  function importeMensual(c) {
+    if (c.frecuencia === 'V') return 0;
+    return (Number(c.importe) || 0) / (FRECUENCIAS[c.frecuencia].periodo || 1);
+  }
+
+  function entrada(anio, id, m) {
+    const v = anio.valores && anio.valores[id];
+    return (v && v[m]) || {};
+  }
+
+  /**
+   * Calcula los 12 meses de un concepto de gasto.
+   * Devuelve { meses: [ {mostrado, coste, salida, esPago, manual, pausa, aportacion,
+   *                      hucha, faltante, pago} x12 ], huchaFinal }
+   *  - mostrado: lo que se ve en la celda (aportación o, en mes de pago, el pago).
+   *  - coste: lo que cuenta en el presupuesto del mes (sin doble cómputo).
+   *  - salida: lo que sale realmente del banco ese mes.
+   */
+  function calcularConcepto(c, anio) {
+    const meses = [];
+    const huchas = anio.huchasIniciales || {};
+    let saldo = usaHucha(c) ? (Number(huchas[c.id]) || 0) : 0;
+    const previsto = Number(c.importe) || 0;
+
+    for (let m = 1; m <= 12; m++) {
+      const e = entrada(anio, c.id, m);
+      const manual = e.real !== undefined && e.real !== null && e.real !== '';
+      const real = manual ? Number(e.real) : null;
+      const pausa = !!e.pausa;
+      const esPago = esMesPago(c, m);
+      // pagado: el importe escrito ya se ha pagado (si no, es solo un dato conocido). Solo cuenta en Tesorería.
+      const r = { esPago, manual, pausa, pagado: manual && !!e.pagado, aportacion: 0, faltante: 0, pago: 0, mostrado: 0, coste: 0, salida: 0, hucha: saldo };
+
+      if (pausa) {
+        r.hucha = saldo;
+        meses.push(r);
+        continue;
+      }
+
+      if (c.frecuencia === 'M' || c.frecuencia === 'V') {
+        const v = manual ? real : (c.frecuencia === 'V' ? 0 : previsto);
+        r.mostrado = r.coste = r.salida = r.pago = v;
+      } else if (c.frecuencia === 'MH') {
+        // Cuota fija cada mes; el pago real se cubre con la hucha.
+        r.aportacion = previsto;
+        const disponible = saldo + r.aportacion;
+        r.pago = manual ? real : previsto;
+        r.faltante = Math.max(0, r2(r.pago - disponible));
+        saldo = Math.max(0, r2(disponible - r.pago));
+        r.mostrado = r.pago;
+        r.coste = r.pago; // el total del mes suma lo que se ve en la celda
+        r.salida = r.pago;
+      } else {
+        // Pagos no mensuales con hucha: se reparte lo que falta hasta el próximo pago.
+        if (esPago) {
+          // En el mes de pago la celda y el total cuentan el pago completo (decisión del usuario: el total del mes = suma de las celdas).
+          r.pago = manual ? real : previsto;
+          r.cubierto = Math.min(saldo, r.pago);
+          r.faltante = r2(Math.max(0, r.pago - saldo));
+          saldo = r2(Math.max(0, saldo - r.pago));
+          r.mostrado = r.pago;
+          r.coste = r.pago;
+          r.salida = r.pago;
+        } else {
+          r.aportacion = manual ? real : r2(Math.max(0, previsto - saldo) / mesesHastaPago(c, m));
+          saldo = r2(saldo + r.aportacion);
+          r.mostrado = r.coste = r.aportacion;
+          r.salida = 0;
+        }
+      }
+      r.hucha = saldo;
+      // Lo que ya ha salido del banco: solo los pagos marcados como pagados.
+      r.pagadoImporte = r.pagado ? r.salida : 0;
+      meses.push(r);
+    }
+    return { meses, huchaFinal: saldo };
+  }
+
+  /**
+   * Fecha de un extra (AAAA-MM-DD). Los extras antiguos solo tenían mes: se toma el día 1 de ese mes.
+   */
+  function fechaExtra(x, anio) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(x.fecha || '')) return x.fecha;
+    return anio.anio + '-' + String(Number(x.mes) || 1).padStart(2, '0') + '-01';
+  }
+  const mesExtra = (x, anio) => Number(fechaExtra(x, anio).slice(5, 7));
+  /** Extras del año: solo los que tienen fecha entre el 1 de enero y el 31 de diciembre de ese año. */
+  function extrasDelAnio(anio) {
+    return (anio.extras || []).filter(x => fechaExtra(x, anio).slice(0, 4) === String(anio.anio));
+  }
+
+  /** Ingresos de un mes: real si se ha escrito, si no el previsto en los meses de cobro. */
+  function calcularIngreso(ing, anio, m) {
+    const e = (anio.ingresosValores && anio.ingresosValores[ing.id] && anio.ingresosValores[ing.id][m]) || {};
+    const manual = e.real !== undefined && e.real !== null && e.real !== '';
+    const toca = (ing.meses || []).includes(m);
+    return { valor: manual ? Number(e.real) : (toca ? Number(ing.importe) || 0 : 0), manual, toca };
+  }
+
+  /**
+   * Calcula el año completo.
+   * Devuelve totales por cuenta (clave '' = sin cuenta asignada) y totales generales.
+   * opciones.simulacion: las salidas son todos los pagos que tocan cada mes (proyección),
+   * no solo los marcados como pagados.
+   */
+  function calcularAnio(catalogo, anio, opciones = {}) {
+    const sim = !!opciones.simulacion;
+    const cuentas = catalogo.cuentas.map(c => c.id);
+    const claves = cuentas.concat(['']);
+    const vacio = () => Array(12).fill(0);
+    const porCuenta = {};
+    claves.forEach(k => {
+      porCuenta[k] = {
+        ingresosReal: vacio(), ingresoMedio: 0, previsto: 0, gastos: vacio(), salidas: vacio(), traspasos: vacio(),
+        reservado: vacio(), saldo: vacio(), saldoLibre: vacio(), diferencia: vacio()
+      };
+    });
+    const conceptos = {};
+    const pendientes = [];
+
+    (anio.conceptos || []).forEach(c => {
+      const res = calcularConcepto(c, anio);
+      conceptos[c.id] = res;
+      const k = cuentas.includes(c.cuentaId) ? c.cuentaId : '';
+      const activos = res.meses.filter(r => !r.pausa).length;
+      porCuenta[k].previsto += importeMensual(c) * activos / 12;
+      res.meses.forEach((r, i) => {
+        porCuenta[k].gastos[i] += r.coste;
+        porCuenta[k].salidas[i] += sim ? r.salida : (r.pagadoImporte || 0);
+        porCuenta[k].reservado[i] += usaHucha(c) ? r.hucha : 0;
+      });
+      if (c.pendiente || !k) pendientes.push(c);
+    });
+
+    extrasDelAnio(anio).forEach(x => {
+      const k = cuentas.includes(x.cuentaId) ? x.cuentaId : '';
+      const i = mesExtra(x, anio) - 1;
+      porCuenta[k].gastos[i] += Number(x.importe) || 0;
+      if (sim || x.pagado) porCuenta[k].salidas[i] += Number(x.importe) || 0;
+    });
+
+    (anio.ingresos || []).forEach(ing => {
+      const k = cuentas.includes(ing.cuentaId) ? ing.cuentaId : '';
+      let anual = 0;
+      for (let m = 1; m <= 12; m++) {
+        const v = calcularIngreso(ing, anio, m).valor;
+        porCuenta[k].ingresosReal[m - 1] += v;
+        anual += (ing.meses || []).includes(m) ? Number(ing.importe) || 0 : 0;
+      }
+      porCuenta[k].ingresoMedio += anual / 12;
+    });
+
+    // Traspasos entre cuentas: restan en la de origen y suman en la de destino (Tesorería y Simulación).
+    traspasosDelAnio(anio).forEach(tr => {
+      const i = Number(tr.fecha.slice(5, 7)) - 1;
+      const imp = Number(tr.importe) || 0;
+      if (porCuenta[tr.origen]) porCuenta[tr.origen].traspasos[i] -= imp;
+      if (porCuenta[tr.destino]) porCuenta[tr.destino].traspasos[i] += imp;
+    });
+
+    const saldosIni = anio.saldosIniciales || {};
+    claves.forEach(k => {
+      const t = porCuenta[k];
+      let saldo = Number(saldosIni[k]) || 0;
+      for (let i = 0; i < 12; i++) {
+        t.gastos[i] = r2(t.gastos[i]);
+        t.salidas[i] = r2(t.salidas[i]);
+        t.reservado[i] = r2(t.reservado[i]);
+        t.diferencia[i] = r2(t.ingresoMedio - t.gastos[i]);
+        t.traspasos[i] = r2(t.traspasos[i]);
+        saldo = r2(saldo + t.ingresosReal[i] - t.salidas[i] + t.traspasos[i]);
+        t.saldo[i] = saldo;
+        // Tesorería: saldo inicial + ingresos − pagos ya realizados.
+        t.saldoLibre[i] = saldo;
+      }
+      t.ingresoMedio = r2(t.ingresoMedio);
+      t.previsto = r2(t.previsto);
+    });
+
+    const total = { ingresosReal: vacio(), ingresoMedio: 0, previsto: 0, gastos: vacio(), salidas: vacio(), reservado: vacio(), saldo: vacio(), saldoLibre: vacio(), diferencia: vacio() };
+    claves.forEach(k => {
+      const t = porCuenta[k];
+      total.ingresoMedio += t.ingresoMedio;
+      total.previsto += t.previsto;
+      ['ingresosReal', 'gastos', 'salidas', 'reservado', 'saldo', 'saldoLibre'].forEach(f => {
+        for (let i = 0; i < 12; i++) total[f][i] += t[f][i];
+      });
+    });
+    total.ingresoMedio = r2(total.ingresoMedio);
+    total.previsto = r2(total.previsto);
+    for (let i = 0; i < 12; i++) {
+      ['ingresosReal', 'gastos', 'salidas', 'reservado', 'saldo', 'saldoLibre'].forEach(f => { total[f][i] = r2(total[f][i]); });
+      total.diferencia[i] = r2(total.ingresoMedio - total.gastos[i]);
+    }
+
+    return { porCuenta, total, conceptos, pendientes };
+  }
+
+  /** Traspasos del año (con fecha dentro del año). */
+  function traspasosDelAnio(anio) {
+    return (anio.transferencias || []).filter(t => /^\d{4}-\d{2}-\d{2}$/.test(t.fecha || '') && t.fecha.slice(0, 4) === String(anio.anio));
+  }
+
+  /** Fecha AAAA-MM-DD del día d del mes m (si el mes es más corto, el último día). */
+  function fechaDia(a, m, d) {
+    const ultimo = new Date(a, m, 0).getDate();
+    const dia = Math.min(Math.max(Number(d) || 1, 1), ultimo);
+    return a + '-' + String(m).padStart(2, '0') + '-' + String(dia).padStart(2, '0');
+  }
+
+  /**
+   * Movimientos con fecha de una cuenta: ingresos (día de cobro), pagos de conceptos (día de cargo),
+   * extras (fecha de pago) y traspasos. importe > 0 entra, < 0 sale. pagado = ya es un dato real.
+   */
+  function movimientosCuenta(catalogo, anio, cuentaId) {
+    const a = anio.anio, mov = [];
+    (anio.conceptos || []).filter(c => c.cuentaId === cuentaId).forEach(c => {
+      calcularConcepto(c, anio).meses.forEach((r, i) => {
+        if (r.salida) mov.push({ fecha: fechaDia(a, i + 1, c.dia), importe: -r.salida, pagado: r.pagado, nombre: c.nombre });
+      });
+    });
+    extrasDelAnio(anio).filter(x => x.cuentaId === cuentaId).forEach(x => {
+      mov.push({ fecha: fechaExtra(x, anio), importe: -(Number(x.importe) || 0), pagado: !!x.pagado, nombre: x.nombre });
+    });
+    (anio.ingresos || []).filter(g => g.cuentaId === cuentaId).forEach(g => {
+      for (let m = 1; m <= 12; m++) {
+        const v = calcularIngreso(g, anio, m).valor;
+        // Los ingresos son fijos: cuentan siempre como dato real.
+        if (v) mov.push({ fecha: fechaDia(a, m, g.dia), importe: v, pagado: true, nombre: g.nombre });
+      }
+    });
+    traspasosDelAnio(anio).forEach(t => {
+      if (t.origen === cuentaId) mov.push({ fecha: t.fecha, importe: -(Number(t.importe) || 0), pagado: true, nombre: 'Traspaso', traspaso: t.id });
+      if (t.destino === cuentaId) mov.push({ fecha: t.fecha, importe: Number(t.importe) || 0, pagado: true, nombre: 'Traspaso', traspaso: t.id });
+    });
+    return mov.sort((x, y) => x.fecha.localeCompare(y.fecha));
+  }
+
+  /**
+   * Saldo de una cuenta al final del día indicado.
+   * real: solo con lo ya pagado; estimado: con todos los pagos previstos hasta esa fecha.
+   * pendientes: pagos previstos hasta esa fecha que aún no están marcados como pagados.
+   */
+  function saldoEnFecha(catalogo, anio, cuentaId, fecha, opciones = {}) {
+    const ini = Number((anio.saldosIniciales || {})[cuentaId]) || 0;
+    let real = ini, estimado = ini;
+    const pendientes = [];
+    movimientosCuenta(catalogo, anio, cuentaId).forEach(mv => {
+      if (mv.fecha > fecha || (opciones.sinTraspaso && mv.traspaso === opciones.sinTraspaso)) return;
+      estimado += mv.importe;
+      if (mv.pagado) real += mv.importe; else pendientes.push(mv);
+    });
+    return { real: r2(real), estimado: r2(estimado), pendientes };
+  }
+
+  /** Prepara el año siguiente a partir de uno ya calculado. */
+  function crearAnioSiguiente(catalogo, anio) {
+    const calc = calcularAnio(catalogo, anio);
+    const copia = JSON.parse(JSON.stringify(anio));
+    const huchas = {};
+    (anio.conceptos || []).forEach(c => {
+      if (usaHucha(c)) huchas[c.id] = calc.conceptos[c.id].huchaFinal;
+    });
+    const saldos = {};
+    catalogo.cuentas.forEach(cu => { saldos[cu.id] = calc.porCuenta[cu.id].saldo[11]; });
+    return {
+      anio: anio.anio + 1,
+      saldosIniciales: saldos,
+      huchasIniciales: huchas,
+      conceptos: copia.conceptos,
+      ingresos: copia.ingresos,
+      valores: {},
+      ingresosValores: {},
+      extras: [],
+      transferencias: []
+    };
+  }
+
+  global.Calc = {
+    MESES, MESES_CORTOS, FRECUENCIAS, r2, usaHucha, importeMensual, esMesPago, mesesHastaPago,
+    calcularConcepto, calcularIngreso, calcularAnio, crearAnioSiguiente, fechaExtra, mesExtra, extrasDelAnio,
+    traspasosDelAnio, movimientosCuenta, saldoEnFecha
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

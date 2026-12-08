@@ -62,6 +62,11 @@
     return esTarjeta(cu) && catalogo.cuentas.some(c => c.id === cu.pagaDesde) ? cu.pagaDesde : id;
   }
 
+  /** Hoy en AAAA-MM-DD (Calc.hoy permite fijarlo). */
+  const hoyISO = () => global.Calc && global.Calc.hoy ? global.Calc.hoy : new Date().toISOString().slice(0, 10);
+  /** Último día del mes m del año a, en AAAA-MM-DD. */
+  const finDeMes = (a, m) => a + '-' + String(m).padStart(2, '0') + '-' + String(new Date(a, m, 0).getDate()).padStart(2, '0');
+
   function entrada(anio, id, m) {
     const v = anio.valores && anio.valores[id];
     return (v && v[m]) || {};
@@ -92,7 +97,10 @@
       const manual = e.real !== undefined && e.real !== null && e.real !== '';
       const real = manual ? Number(e.real) : null;
       const pausa = !!e.pausa;
-      const esPago = esMesPago(c, m);
+      // Asignado desde el extracto del banco: cada pago conserva su cuenta y su fecha. Un pago del banco
+      // siempre es una salida, aunque caiga fuera del mes de pago previsto.
+      const banco = manual && !!e.banco;
+      const esPago = esMesPago(c, m) || banco;
       // pagado: el importe escrito ya se ha pagado (si no, es solo un dato conocido). Solo cuenta en Tesorería.
       const r = { esPago, manual, pausa, pagado: manual && !!e.pagado, aportacion: 0, faltante: 0, pago: 0, mostrado: 0, coste: 0, salida: 0, hucha: saldo };
 
@@ -140,6 +148,17 @@
       r.hucha = saldo;
       // Lo que ya ha salido del banco: solo los pagos marcados como pagados.
       r.pagadoImporte = r.pagado ? r.salida : 0;
+      if (banco) {
+        r.banco = true;
+        r.pagos = (e.pagos || []).map(p => ({ cuentaId: p.cuentaId, fecha: p.fecha, importe: Number(p.importe) || 0 }));
+        // Mientras no acabe el mes, falta lo que queda hasta lo previsto (decisión del usuario).
+        const previstoMes = c.frecuencia === 'V' ? 0 : ((anio.sinHuchas && usaHucha(c)) || ['T', 'C', 'S', 'A'].includes(c.frecuencia) ? (esMesPago(c, m) ? previsto : 0) : previsto);
+        if (finDeMes(anio.anio, m) >= hoyISO() && previstoMes > real) {
+          r.pendiente = r2(previstoMes - real);
+          r.mostrado = r2(r.mostrado + r.pendiente);
+          r.coste = r2(r.coste + r.pendiente);
+        }
+      }
       meses.push(r);
     }
     return { meses, huchaFinal: saldo };
@@ -203,7 +222,14 @@
       }
       res.meses.forEach((r, i) => {
         porCuenta[k].gastos[i] += r.coste;
-        porCuenta[kc].salidas[i] += sim ? r.salida : (r.pagadoImporte || 0);
+        const pagos = r.pagos || [];
+        const enPagos = pagos.reduce((t, p) => t + p.importe, 0);
+        const base = sim ? r.salida : (r.pagadoImporte || 0);
+        if (base) {
+          pagos.forEach(p => { (porCuenta[p.cuentaId] || porCuenta[kc]).salidas[i] += p.importe; });
+          porCuenta[kc].salidas[i] += base - enPagos;
+        }
+        if (sim && r.pendiente) porCuenta[kc].salidas[i] += r.pendiente;
         porCuenta[k].reservado[i] += usaHucha(c) ? r.hucha : 0;
       });
       if (c.pendiente || !kc) pendientes.push(c);
@@ -356,9 +382,17 @@
   /** Movimientos de la cuenta sin los cargos de tarjeta. */
   function movimientosBase(catalogo, anio, cuentaId) {
     const a = anio.anio, mov = [];
-    (anio.conceptos || []).filter(c => c.cuentaId === cuentaId).forEach(c => {
+    (anio.conceptos || []).forEach(c => {
       calcularConcepto(c, anio).meses.forEach((r, i) => {
-        if (r.salida) mov.push({ fecha: fechaDia(a, i + 1, c.dia), importe: -r.salida, pagado: r.pagado, nombre: c.nombre });
+        const pagos = r.pagos || [];
+        pagos.forEach(p => { if (p.cuentaId === cuentaId) mov.push({ fecha: p.fecha, importe: -p.importe, pagado: true, nombre: c.nombre }); });
+        if (c.cuentaId !== cuentaId) return;
+        const resto = r2(r.salida - pagos.reduce((t, p) => t + p.importe, 0));
+        if (resto) mov.push({ fecha: fechaDia(a, i + 1, c.dia), importe: -resto, pagado: r.pagado, nombre: c.nombre });
+        if (r.pendiente) {
+          const ultima = pagos.reduce((f, p) => p.fecha > f ? p.fecha : f, fechaDia(a, i + 1, c.dia));
+          mov.push({ fecha: ultima, importe: -r.pendiente, pagado: false, nombre: c.nombre + ' (falta)' });
+        }
       });
     });
     extrasDelAnio(anio).filter(x => x.cuentaId === cuentaId).forEach(x => {
@@ -480,6 +514,6 @@
     MESES, MESES_CORTOS, FRECUENCIAS, r2, usaHucha, importeMensual, esMesPago, mesesHastaPago,
     calcularConcepto, calcularIngreso, calcularAnio, crearAnioSiguiente, fechaExtra, mesExtra, extrasDelAnio,
     traspasosDelAnio, movimientosCuenta, saldoEnFecha, mesInicio, crearAnioAnterior,
-    esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio, arrastre, diferenciasArrastre
+    finDeMes, esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio, arrastre, diferenciasArrastre
   };
 })(typeof window !== 'undefined' ? window : globalThis);

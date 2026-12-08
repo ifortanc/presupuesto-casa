@@ -52,7 +52,7 @@
     // Permite abrir una vista concreta: index.html?vista=tesoreria&tab=meses&mes=6
     const qp = new URLSearchParams(location.search);
     if (['presupuesto', 'tesoreria', 'simulacion'].includes(qp.get('vista'))) S.vista = qp.get('vista');
-    if (['meses', 'conceptos', 'ingresos', 'extras', 'ajustes'].includes(qp.get('tab'))) S.tab = qp.get('tab');
+    if (['meses', 'conceptos', 'ingresos', 'extras', 'banco', 'ajustes'].includes(qp.get('tab'))) S.tab = qp.get('tab');
     if (Number(qp.get('mes')) >= 1 && Number(qp.get('mes')) <= 12) S.mes = Number(qp.get('mes'));
     // Si se vuelve de entrar con Microsoft (contraseña ya comprobada), no se pide el PIN otra vez.
     let recienEntrado = false;
@@ -364,6 +364,8 @@
     a.transferencias = a.transferencias || [];
     a.cargosIniciales = a.cargosIniciales || {};
     a.historialAvisos = a.historialAvisos || [];
+    a.movimientosBanco = a.movimientosBanco || [];
+    a.cargosTarjeta = a.cargosTarjeta || {};
     a.extras.forEach(x => { x.fecha = Calc.fechaExtra(x, a); x.mes = Number(x.fecha.slice(5, 7)); });
   }
 
@@ -408,7 +410,7 @@
     const pos = scroll ? [scroll.scrollLeft, scroll.scrollTop] : null;
     document.body.classList.toggle('vista-meses', S.tab === 'meses');
     main.innerHTML = ({
-      meses: htmlMeses, conceptos: htmlConceptos, ingresos: htmlIngresos, extras: htmlExtras, ajustes: htmlAjustes
+      meses: htmlMeses, conceptos: htmlConceptos, ingresos: htmlIngresos, extras: htmlExtras, banco: htmlBanco, ajustes: htmlAjustes
     })[S.tab]();
     quitarMesesFuera(main);
     const inf = main.querySelector('.panel-inf');
@@ -636,7 +638,11 @@
       }
       partes.push(`Hucha tras el mes: ${fmt(r.hucha)} €`);
     }
-    if (r.manual) partes.push(r.pagado ? 'Pagado (cuenta en Tesorería)' : 'Importe conocido, aún sin pagar');
+    if (r.banco) {
+      partes.push('Pagado según el banco:');
+      (r.pagos || []).forEach(p => partes.push(`  ${fmtFecha(p.fecha)} · ${nombreCuenta(p.cuentaId)} · ${fmt(p.importe)} €`));
+      if (r.pendiente) partes.push(`Falta hasta lo previsto: ${fmt(r.pendiente)} € (cuenta mientras no acabe el mes)`);
+    } else if (r.manual) partes.push(r.pagado ? 'Pagado (cuenta en Tesorería)' : 'Importe conocido, aún sin pagar');
     return partes.join('\n');
   }
 
@@ -644,6 +650,7 @@
     const cl = ['num', 'celda'];
     if (r.esPago && ['T', 'C', 'S', 'A'].includes(c.frecuencia)) cl.push('pago');
     if (r.manual && valor !== 0) cl.push(r.pagado ? 'pagado' : 'manual');
+    if (r.pendiente) cl.push('parcial');
     if (r.pausa) cl.push('pausa');
     return cl.join(' ');
   }
@@ -895,6 +902,210 @@
       <p class="ayuda">Gastos que ocurren una vez: un tratamiento, una amortización, la tarjeta de Navidad… Apúntalos como <b>previstos</b>, pásalos a <b>conocidos</b> cuando sepas el importe exacto y a <b>pagados</b> cuando salgan del banco (solo los pagados cuentan en Tesorería). Cuentan en el mes de su fecha de pago. Solo se muestran los de ${S.anio.anio}, desde el 1 de enero.</p>${fuera ? `<p class="ayuda">Hay ${fuera} extra${fuera > 1 ? 's' : ''} con fecha fuera de ${S.anio.anio}; no se muestra${fuera > 1 ? 'n' : ''} ni cuenta${fuera > 1 ? 'n' : ''}.</p>` : ''}
       <div class="fila-botones" style="margin-bottom:10px"><button type="button" class="btn" data-nuevo-extra>+ Nuevo extra</button></div>
       <table class="lista"><thead><tr><th>Concepto</th><th class="ocultar-movil">Partida</th><th>Fecha de pago</th><th class="ocultar-movil">Cuenta</th><th>Estado</th><th class="num">Importe</th></tr></thead><tbody>${filas || '<tr><td colspan="6">No hay extras este año.</td></tr>'}</tbody></table></div>`;
+  }
+
+  // ---------- Pestaña Banco (importar extractos) ----------
+  let archivoBanco = null; // { nombre, formato, movimientos } leído y aún sin importar
+  let propuestas = {};
+
+  const textoMov = m => m.texto + (m.detalle && m.detalle !== m.texto ? ' · ' + m.detalle : '');
+  /** Nombre legible de un destino { tipo, id }. */
+  function nombreDestino(d) {
+    if (!d) return '';
+    const c = (lista, id) => (lista || []).find(x => x.id === id) || {};
+    switch (d.tipo) {
+      case 'concepto': { const x = c(S.anio.conceptos, d.id); return `Gasto: ${x.nombre || '?'}${x.partida ? ' (' + x.partida + ')' : ''}`; }
+      case 'extra': return 'Extra: ' + (c(S.anio.extras, d.id).nombre || '?');
+      case 'ingreso': return 'Ingreso: ' + (c(S.anio.ingresos, d.id).nombre || '?');
+      case 'traspaso': { const t = c(S.anio.transferencias, d.id); return `Traspaso: ${nombreCuenta(t.origen)} → ${nombreCuenta(t.destino)}${t.nota ? ' (' + t.nota + ')' : ''}`; }
+      case 'cargo': return 'Cargo de ' + nombreCuenta(d.id);
+      case 'ignorar': return 'Ignorado';
+      case 'reparto': return 'Repartido: ' + (d.partes || []).map(p => nombreDestino(p).replace(/^[^:]+: /, '') + ' ' + fmt(p.importe)).join(' + ');
+    }
+    return '';
+  }
+
+  /** Opciones de destino para un movimiento. */
+  function opcionesDestino(mov, sel) {
+    const o = (v, t) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(t)}</option>`;
+    const grupo = (t, l) => l.length ? `<optgroup label="${esc(t)}">${l.join('')}</optgroup>` : '';
+    const conceptos = [...S.anio.conceptos].sort((a, b) => (a.partida || '').localeCompare(b.partida || '') || a.nombre.localeCompare(b.nombre))
+      .map(c => o('concepto:' + c.id, `${c.partida} · ${c.nombre}${c.cuentaId && c.cuentaId !== mov.cuentaId ? ' (' + nombreCuenta(c.cuentaId) + ')' : ''}`));
+    const extras = extrasAnio().filter(x => !x.banco).map(x => o('extra:' + x.id, `${x.nombre} · ${fmtFecha(fechaX(x))} · ${fmt(x.importe)}`));
+    const ingresos = S.anio.ingresos.map(g => o('ingreso:' + g.id, g.nombre));
+    const traspasos = Calc.traspasosDelAnio(S.anio).filter(t => t.origen === mov.cuentaId || t.destino === mov.cuentaId)
+      .map(t => o('traspaso:' + t.id, `${fmtFecha(t.fecha)} ${nombreCuenta(t.origen)} → ${nombreCuenta(t.destino)} ${fmt(t.importe)}`));
+    const cargos = S.catalogo.cuentas.filter(c => Calc.esTarjeta(c) && c.pagaDesde === mov.cuentaId).map(c => o('cargo:' + c.id, 'Cargo de ' + c.nombre));
+    const prop = propuestas[mov.id];
+    return o('', '— Elegir —') + (prop && prop.tipo === 'reparto' ? o('propuesta', nombreDestino(prop)) : '') +
+      grupo('Gastos', conceptos) + grupo('Extras', extras) + grupo(mov.importe > 0 ? 'Ingresos' : 'Ingresos (devolución)', ingresos) +
+      grupo('Traspasos apuntados', traspasos) + grupo('Tarjetas', cargos) +
+      grupo('Otras opciones', [o('nuevo-extra', '+ Nuevo extra…'), o('nuevo-traspaso', '+ Nuevo traspaso entre cuentas…'), o('repartir', '÷ Repartir entre varios gastos…'), o('ignorar', 'Ignorar (no cuenta)')]);
+  }
+  const valorDestino = p => !p ? '' : p.tipo === 'reparto' ? 'propuesta' : p.tipo === 'ignorar' ? 'ignorar' : p.tipo + ':' + p.id;
+
+  function htmlBanco() {
+    const movs = S.anio.movimientosBanco;
+    propuestas = Banco.proponerTodos(S.catalogo, S.anio);
+    const pend = movs.filter(m => !m.asignado);
+    const nProp = pend.filter(m => propuestas[m.id]).length;
+    const cuentaDe = cu => `<span class="punto" style="background:${colorCuenta(cu)}"></span>${esc(nombreCuenta(cu))}`;
+
+    // Importar
+    let imp = `<div class="fila-botones"><label class="btn">Elegir extracto (.xls o .csv)<input type="file" accept=".xls,.csv,.txt" data-banco-archivo hidden></label></div>`;
+    if (archivoBanco) {
+      const ms = archivoBanco.movimientos;
+      const fechas = ms.map(m => m.fecha).sort();
+      const guardada = (S.catalogo.formatosBanco || {})[archivoBanco.formato.firma];
+      const porDefecto = guardada || (archivoBanco.formato.tarjeta ? (S.catalogo.cuentas.find(Calc.esTarjeta) || {}).id : '') || '';
+      imp = `<p><b>${esc(archivoBanco.nombre)}</b>: ${ms.length} movimientos${ms.length ? ` del ${fmtFecha(fechas[0])} al ${fmtFecha(fechas[fechas.length - 1])}` : ''}.</p>
+        <div class="fila-botones"><label class="en-linea">¿De qué cuenta es? <select data-banco-cuenta>${opciones([['', '— Elegir —']].concat(S.catalogo.cuentas.map(c => [c.id, c.nombre])), porDefecto)}</select></label>
+        <button type="button" class="btn" data-banco-importar>Importar</button><button type="button" class="btn sec" data-banco-cancelar>Cancelar</button></div>`;
+    }
+
+    const filaPend = m => {
+      const p = propuestas[m.id];
+      return `<div class="mov" data-mov="${m.id}">
+        <div class="mov-cab"><span>${fmtFecha(m.fecha)}</span><span>${cuentaDe(m.cuentaId)}</span><span class="num ${m.importe < 0 ? '' : 'positivo'}">${fmt(m.importe)} €</span></div>
+        <div class="mov-texto">${esc(textoMov(m))}</div>
+        <div class="mov-acciones"><select data-destino="${m.id}" aria-label="Asignar a">${opcionesDestino(m, valorDestino(p))}</select>
+          ${p ? `<span class="etq">${p.motivo === 'regla' ? 'por regla' : 'por importe'}</span>` : ''}
+          ${p && p.motivo === 'regla' ? '' : `<label class="en-linea" title="La próxima vez, un movimiento con este texto se asignará igual"><input type="checkbox" data-recordar="${m.id}"> Recordar</label>`}
+          <button type="button" class="btn" data-aceptar-mov="${m.id}">Aceptar</button></div></div>`;
+    };
+    const revisar = pend.length ? `${nProp ? `<div class="fila-botones" style="margin-bottom:10px"><button type="button" class="btn" data-aceptar-todas>${nProp === 1 ? 'Aceptar la propuesta' : `Aceptar las ${nProp} propuestas`}</button></div>` : ''}<div class="movs">${pend.map(filaPend).join('')}</div>`
+      : '<p class="ayuda">No hay movimientos por revisar.</p>';
+
+    const faltan = Banco.previstosSinMovimiento(S.catalogo, S.anio);
+    const tablaFaltan = faltan.length ? `<table class="lista"><thead><tr><th>Fecha prevista</th><th>Pago</th><th class="ocultar-movil">Cuenta</th><th class="num">Importe</th></tr></thead><tbody>${
+      faltan.map(x => `<tr><td>${fmtFecha(x.fecha)}</td><td>${esc(x.nombre)}</td><td class="ocultar-movil">${cuentaDe(x.cuentaId)}</td><td class="num">${fmt(x.importe)}</td></tr>`).join('')}</tbody></table>` : '<p class="ayuda">Todos los pagos previstos hasta la fecha de los extractos han aparecido.</p>';
+
+    const hechos = movs.filter(m => m.asignado).slice().reverse();
+    const tablaHechos = hechos.length ? `<table class="lista"><thead><tr><th>Fecha</th><th>Movimiento</th><th class="num">Importe</th><th>Asignado a</th><th></th></tr></thead><tbody>${
+      hechos.map(m => `<tr><td>${fmtFecha(m.fecha)}</td><td>${cuentaDe(m.cuentaId)} · ${esc(textoMov(m))}</td><td class="num">${fmt(m.importe)}</td><td>${esc(nombreDestino(m.asignado))}</td><td><button type="button" class="btn sec" data-deshacer-mov="${m.id}">Deshacer</button></td></tr>`).join('')}</tbody></table>` : '<p class="ayuda">Aún no hay movimientos asignados.</p>';
+
+    const reglas = (S.catalogo.reglasBanco || []);
+    const tablaReglas = reglas.length ? `<table class="lista"><thead><tr><th>Si el texto contiene</th><th class="ocultar-movil">Cuenta</th><th class="num">Importe</th><th>Se asigna a</th><th></th></tr></thead><tbody>${
+      reglas.map(r => `<tr><td>«${esc(r.patron)}»</td><td class="ocultar-movil">${r.cuentaId ? esc(nombreCuenta(r.cuentaId)) : 'Cualquiera'}</td><td class="num">${r.importe === null || r.importe === undefined ? 'Cualquiera' : fmt(r.importe)}</td><td>${esc(nombreDestino(r.destino))}</td><td><button type="button" class="btn sec" data-borrar-regla="${r.id}">Borrar</button></td></tr>`).join('')}</tbody></table>` : '<p class="ayuda">Marca «Recordar» al aceptar un movimiento y la próxima vez se propondrá solo.</p>';
+
+    return `<div class="panel"><h2>Importar extracto</h2>
+        <p class="ayuda">Descarga los movimientos desde la banca online (Caixa y su tarjeta en .xls, Laboral en .csv) y elígelos aquí. El archivo se lee en este dispositivo; solo se guardan los movimientos de ${S.anio.anio}. Si importas dos veces el mismo periodo, no se repiten.</p>${imp}</div>
+      <div class="panel"><h2>Por revisar <span class="cuantos">${pend.length}</span></h2>
+        <p class="ayuda">Elige a qué corresponde cada movimiento: el gasto queda <b>pagado</b> con lo que dice el banco, en la cuenta y la fecha reales. Las propuestas salen de tus reglas o de coincidir importe y fecha con lo previsto.</p>${revisar}</div>
+      <div class="panel"><h2>Previstos que aún no han aparecido <span class="cuantos">${faltan.length}</span></h2>
+        <p class="ayuda">Pagos previstos sin marcar como pagados, con fecha hasta el último movimiento importado de su cuenta.</p>${tablaFaltan}</div>
+      <div class="panel"><details><summary><h2 style="display:inline">Asignados <span class="cuantos">${hechos.length}</span></h2></summary>${tablaHechos}</details></div>
+      <div class="panel"><details><summary><h2 style="display:inline">Reglas <span class="cuantos">${reglas.length}</span></h2></summary>${tablaReglas}</details></div>`;
+  }
+
+  async function leerArchivoBanco(file) {
+    if (!file) return;
+    try {
+      const r = Banco.leer(file.name, await file.arrayBuffer());
+      if (!r.movimientos.length) throw new Error('No hay movimientos en el archivo.');
+      archivoBanco = Object.assign({ nombre: file.name }, r);
+    } catch (e) { alert('No se ha podido leer el extracto: ' + e.message); archivoBanco = null; }
+    render();
+  }
+
+  function importarBanco() {
+    const cuentaId = ($('[data-banco-cuenta]') || {}).value;
+    if (!cuentaId) { alert('Elige de qué cuenta es el extracto.'); return; }
+    const r = Banco.importar(S.anio, cuentaId, archivoBanco.movimientos);
+    S.catalogo.formatosBanco = S.catalogo.formatosBanco || {};
+    S.catalogo.formatosBanco[archivoBanco.formato.firma] = cuentaId;
+    archivoBanco = null;
+    alert(`${r.nuevos} movimientos nuevos.${r.repetidos ? ` ${r.repetidos} ya estaban importados.` : ''}${r.fuera ? ` ${r.fuera} son de otro año (o anteriores al inicio de ${S.anio.anio}): ábrelo e impórtalos allí.` : ''}`);
+    guardar();
+  }
+
+  /** Destino elegido en el desplegable de un movimiento. */
+  function destinoElegido(id) {
+    const v = ($(`[data-destino="${id}"]`) || {}).value || '';
+    if (v === 'propuesta') return propuestas[id];
+    if (v === 'ignorar') return { tipo: 'ignorar', id: null };
+    if (!v || v.startsWith('nuevo-') || v === 'repartir') return v || null;
+    const [tipo, ...resto] = v.split(':');
+    return { tipo, id: resto.join(':') };
+  }
+
+  function aceptarMov(id) {
+    const m = S.anio.movimientosBanco.find(x => x.id === id);
+    const d = destinoElegido(id);
+    const recordar = !!($(`[data-recordar="${id}"]`) || {}).checked;
+    if (!d) { alert('Elige a qué corresponde el movimiento.'); return; }
+    if (d === 'nuevo-extra') return dlgExtraBanco(m);
+    if (d === 'nuevo-traspaso') return dlgTraspasoBanco(m);
+    if (d === 'repartir') return dlgRepartir(m, recordar);
+    Banco.asignar(S.anio, id, d);
+    if (recordar && d.tipo !== 'extra' && d.tipo !== 'traspaso') Banco.guardarRegla(S.catalogo, m, d, false);
+    guardar();
+  }
+
+  function aceptarTodas() {
+    const lista = S.anio.movimientosBanco.filter(m => !m.asignado && propuestas[m.id]);
+    if (!confirm(`¿Aceptar ${lista.length === 1 ? 'la propuesta' : 'las ' + lista.length + ' propuestas'}? Puedes deshacer cualquiera en «Asignados».`)) return;
+    lista.forEach(m => Banco.asignar(S.anio, m.id, propuestas[m.id]));
+    guardar();
+  }
+
+  function dlgExtraBanco(m) {
+    abrirDialogo(`<h2>Nuevo extra</h2>
+      <p class="ayuda" style="margin:0">${fmtFecha(m.fecha)} · ${esc(nombreCuenta(m.cuentaId))} · ${esc(textoMov(m))} · <b>${fmt(m.importe)} €</b></p>
+      <label>Nombre<input name="nombre" value="${esc(m.texto)}"></label>
+      <label>Partida<select name="partida">${optPartidas('Extras')}</select></label>
+      <div class="acciones"><button type="button" class="btn sec" data-accion="cancelar">Cancelar</button><button type="button" class="btn" data-accion="guardar">Crear y asignar</button></div>`, {
+      guardar: d => {
+        if (!d.nombre.trim()) { alert('Indica un nombre.'); return false; }
+        Banco.crearExtra(S.anio, m.id, d.nombre.trim(), d.partida);
+        guardar();
+      }
+    });
+  }
+
+  function dlgTraspasoBanco(m) {
+    const otras = S.catalogo.cuentas.filter(c => c.id !== m.cuentaId).map(c => [c.id, c.nombre]);
+    abrirDialogo(`<h2>Nuevo traspaso</h2>
+      <p class="ayuda" style="margin:0">${fmtFecha(m.fecha)} · ${esc(nombreCuenta(m.cuentaId))} · ${esc(textoMov(m))} · <b>${fmt(m.importe)} €</b></p>
+      <label>${m.importe < 0 ? 'Va a la cuenta' : 'Viene de la cuenta'}<select name="otra">${opciones(otras, '')}</select></label>
+      <label>Nota<input name="nota" value="${esc(m.texto)}"></label>
+      <p class="ayuda" style="margin:0">Cuando importes el extracto de la otra cuenta, su movimiento se propondrá para este mismo traspaso.</p>
+      <div class="acciones"><button type="button" class="btn sec" data-accion="cancelar">Cancelar</button><button type="button" class="btn" data-accion="guardar">Crear y asignar</button></div>`, {
+      guardar: d => { Banco.crearTraspaso(S.anio, m.id, d.otra, d.nota.trim()); guardar(); }
+    });
+  }
+
+  function dlgRepartir(m, recordar) {
+    const total = Math.abs(m.importe);
+    const opc = opcionesDestino(m, '').replace(/<optgroup label="Otras opciones">[\s\S]*?<\/optgroup>/, '').replace(/<option value="propuesta"[^>]*>[^<]*<\/option>/, '');
+    const fila = () => `<div class="dos fila-reparto"><label>Destino<select name="d[]">${opc}</select></label><label>Importe<input name="i[]" inputmode="decimal"></label></div>`;
+    abrirDialogo(`<h2>Repartir movimiento</h2>
+      <p class="ayuda" style="margin:0">${fmtFecha(m.fecha)} · ${esc(nombreCuenta(m.cuentaId))} · ${esc(textoMov(m))} · <b>${fmt(m.importe)} €</b></p>
+      <div data-partes>${fila()}${fila()}</div>
+      <div class="fila-botones"><button type="button" class="btn sec" data-mas-parte>+ Otra parte</button></div>
+      <p data-suma class="ayuda" style="margin:0"></p>
+      <label class="en-linea"><input type="checkbox" name="recordar" ${recordar ? 'checked' : ''}> Recordar este reparto para movimientos con el mismo texto e importe</label>
+      <div class="acciones"><button type="button" class="btn sec" data-accion="cancelar">Cancelar</button><button type="button" class="btn" data-accion="guardar">Repartir</button></div>`, {
+      guardar: d => {
+        const ds = [...dlgForm.querySelectorAll('[name="d[]"]')].map(x => x.value), is = [...dlgForm.querySelectorAll('[name="i[]"]')].map(x => parseNum(x.value));
+        const partes = ds.map((v, k) => ({ v, imp: is[k] })).filter(p => p.v && !Number.isNaN(p.imp) && p.imp);
+        if (partes.length < 2) { alert('Indica al menos dos partes con destino e importe.'); return false; }
+        const suma = Calc.r2(partes.reduce((t, p) => t + Math.abs(p.imp), 0));
+        if (Math.abs(suma - total) >= 0.005) { alert(`Las partes suman ${fmt(suma)} € y el movimiento es de ${fmt(total)} €.`); return false; }
+        const destino = { tipo: 'reparto', partes: partes.map(p => { const [tipo, ...r] = p.v.split(':'); return { tipo, id: r.join(':'), importe: Math.abs(p.imp) }; }) };
+        Banco.asignar(S.anio, m.id, destino);
+        if (d.recordar) Banco.guardarRegla(S.catalogo, m, destino, true);
+        guardar();
+      }
+    });
+    const suma = () => {
+      const s2 = [...dlgForm.querySelectorAll('[name="i[]"]')].reduce((t, x) => t + (Math.abs(parseNum(x.value)) || 0), 0);
+      const el = dlgForm.querySelector('[data-suma]');
+      if (el) el.innerHTML = `Repartido: <b>${fmt(Calc.r2(s2))}</b> de ${fmt(total)} € · falta ${fmt(Calc.r2(total - s2))} €`;
+    };
+    dlgForm.querySelector('[data-mas-parte]').addEventListener('click', e => { e.preventDefault(); dlgForm.querySelector('[data-partes]').insertAdjacentHTML('beforeend', fila()); });
+    dlgForm.querySelector('[data-partes]').addEventListener('input', suma);
+    suma();
   }
 
   // ---------- Pestaña Ajustes ----------
@@ -1507,6 +1718,12 @@
       if ((el = q('[data-quitar-partida]'))) { S.catalogo.partidas.splice(Number(el.dataset.quitarPartida), 1); return guardar(); }
       if ((el = q('[data-quitar-modo]'))) { S.catalogo.modosPago.splice(Number(el.dataset.quitarModo), 1); return guardar(); }
       if (q('[data-crear-anio]')) return crearAnio();
+      if (q('[data-banco-importar]')) return importarBanco();
+      if (q('[data-banco-cancelar]')) { archivoBanco = null; return render(); }
+      if ((el = q('[data-aceptar-mov]'))) return aceptarMov(el.dataset.aceptarMov);
+      if (q('[data-aceptar-todas]')) return aceptarTodas();
+      if ((el = q('[data-deshacer-mov]'))) { Banco.desasignar(S.anio, el.dataset.deshacerMov); return guardar(); }
+      if ((el = q('[data-borrar-regla]'))) { if (!confirm('¿Borrar esta regla?')) return; S.catalogo.reglasBanco = S.catalogo.reglasBanco.filter(r => r.id !== el.dataset.borrarRegla); return guardar(); }
       if ((el = q('[data-descartar-aviso]'))) return descartarAviso(Number(el.dataset.descartarAviso));
       if ((el = q('[data-reactivar-aviso]'))) return reactivarAviso(el.dataset.reactivarAviso);
       if (q('[data-actualizar-arrastre]')) return actualizarArrastre();
@@ -1521,6 +1738,7 @@
     main.addEventListener('change', e => {
       if (e.target.matches('[data-importar]')) importar(e.target.files[0]);
       if (e.target.matches('[data-importar-anios]')) importarAnios(e.target.files[0]);
+      if (e.target.matches('[data-banco-archivo]')) leerArchivoBanco(e.target.files[0]);
       if (e.target.matches('[data-filtro]')) ponerFiltro(e.target.dataset.filtro, e.target.value);
       if (e.target.matches('[data-tr]')) actualizarTraspaso();
       if (e.target.matches('[data-pin-min]')) { Bloqueo.minutos = Number(e.target.value); estado('Bloqueo tras ' + e.target.value + ' min sin usar'); }

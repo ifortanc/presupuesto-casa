@@ -49,6 +49,19 @@
   /** Número de meses que se usan en el año. */
   const mesesActivos = anio => 13 - mesInicio(anio);
 
+  /**
+   * Tarjetas de crédito: cuenta con tipo 'tarjeta'. Las compras se acumulan en la tarjeta y el día de cargo
+   * (por defecto el 1) la cuenta que la paga (pagaDesde) liquida lo comprado hasta el día de corte
+   * (por defecto el 27) del mes anterior.
+   */
+  const esTarjeta = cu => !!cu && cu.tipo === 'tarjeta';
+  const datosTarjeta = cu => ({ corte: Math.min(31, Math.max(1, Number(cu.diaCorte) || 27)), cargo: Math.min(28, Math.max(1, Number(cu.diaCargo) || 1)) });
+  /** Cuenta a la que se imputa el gasto en el presupuesto: las compras con tarjeta, a la cuenta que la paga. */
+  function cuentaPresupuesto(catalogo, id) {
+    const cu = catalogo.cuentas.find(c => c.id === id);
+    return esTarjeta(cu) && catalogo.cuentas.some(c => c.id === cu.pagaDesde) ? cu.pagaDesde : id;
+  }
+
   function entrada(anio, id, m) {
     const v = anio.valores && anio.valores[id];
     return (v && v[m]) || {};
@@ -178,7 +191,8 @@
     (anio.conceptos || []).forEach(c => {
       const res = calcularConcepto(c, anio);
       conceptos[c.id] = res;
-      const k = cuentas.includes(c.cuentaId) ? c.cuentaId : '';
+      const kc = cuentas.includes(c.cuentaId) ? c.cuentaId : '';
+      const k = kc ? cuentaPresupuesto(catalogo, kc) : '';
       const activos = res.meses.filter(r => !r.pausa && !r.fuera).length;
       if (anio.sinHuchas && usaHucha(c)) {
         // Sin huchas: lo previsto son los pagos que caen en los meses del año.
@@ -189,17 +203,18 @@
       }
       res.meses.forEach((r, i) => {
         porCuenta[k].gastos[i] += r.coste;
-        porCuenta[k].salidas[i] += sim ? r.salida : (r.pagadoImporte || 0);
+        porCuenta[kc].salidas[i] += sim ? r.salida : (r.pagadoImporte || 0);
         porCuenta[k].reservado[i] += usaHucha(c) ? r.hucha : 0;
       });
-      if (c.pendiente || !k) pendientes.push(c);
+      if (c.pendiente || !kc) pendientes.push(c);
     });
 
     extrasDelAnio(anio).forEach(x => {
-      const k = cuentas.includes(x.cuentaId) ? x.cuentaId : '';
+      const kc = cuentas.includes(x.cuentaId) ? x.cuentaId : '';
+      const k = kc ? cuentaPresupuesto(catalogo, kc) : '';
       const i = mesExtra(x, anio) - 1;
       porCuenta[k].gastos[i] += Number(x.importe) || 0;
-      if (sim || x.pagado) porCuenta[k].salidas[i] += Number(x.importe) || 0;
+      if (sim || x.pagado) porCuenta[kc].salidas[i] += Number(x.importe) || 0;
     });
 
     (anio.ingresos || []).forEach(ing => {
@@ -219,6 +234,13 @@
       const imp = Number(tr.importe) || 0;
       if (porCuenta[tr.origen]) porCuenta[tr.origen].traspasos[i] -= imp;
       if (porCuenta[tr.destino]) porCuenta[tr.destino].traspasos[i] += imp;
+    });
+    // Cargos de las tarjetas en la cuenta que las paga.
+    catalogo.cuentas.filter(esTarjeta).forEach(cu => {
+      cargosTarjeta(catalogo, anio, cu.id, sim).forEach(l => {
+        if (porCuenta[l.origen]) porCuenta[l.origen].traspasos[l.mes - 1] -= l.importe;
+        porCuenta[l.destino].traspasos[l.mes - 1] += l.importe;
+      });
     });
 
     const saldosIni = anio.saldosIniciales || {};
@@ -275,7 +297,64 @@
    * Movimientos con fecha de una cuenta: ingresos (día de cobro), pagos de conceptos (día de cargo),
    * extras (fecha de pago) y traspasos. importe > 0 entra, < 0 sale. pagado = ya es un dato real.
    */
-  function movimientosCuenta(catalogo, anio, cuentaId) {
+  function movimientosCuenta(catalogo, anio, cuentaId, opciones = {}) {
+    const mov = movimientosBase(catalogo, anio, cuentaId);
+    catalogo.cuentas.filter(esTarjeta).forEach(cu => {
+      if (cu.id !== cuentaId && cu.pagaDesde !== cuentaId) return;
+      cargosTarjeta(catalogo, anio, cu.id, !!opciones.simulacion).forEach(l => {
+        const nombre = 'Cargo ' + cu.nombre;
+        if (l.destino === cuentaId) mov.push({ fecha: l.fecha, importe: l.importe, pagado: true, nombre, cargoTarjeta: cu.id });
+        if (l.origen === cuentaId) mov.push({ fecha: l.fecha, importe: -l.importe, pagado: true, nombre, cargoTarjeta: cu.id });
+      });
+    });
+    return mov.sort((x, y) => x.fecha.localeCompare(y.fecha));
+  }
+
+  /**
+   * Cargos de una tarjeta en el año: [{ mes, fecha, importe, origen, destino }].
+   * El primer mes del año se carga lo indicado en cargosIniciales (lo que se debía a la fecha de corte
+   * anterior); si no se indica, toda la deuda inicial. Los demás meses, la deuda a la fecha de corte
+   * del mes anterior. simulacion: cuenta todas las compras previstas, no solo las pagadas.
+   */
+  function cargosTarjeta(catalogo, anio, cuentaId, simulacion) {
+    const cu = catalogo.cuentas.find(c => c.id === cuentaId);
+    if (!esTarjeta(cu)) return [];
+    const a = anio.anio, ini = mesInicio(anio), { corte, cargo } = datosTarjeta(cu);
+    const mov = movimientosBase(catalogo, anio, cuentaId).filter(mv => simulacion || mv.pagado);
+    const saldoIni = Number((anio.saldosIniciales || {})[cuentaId]) || 0;
+    const ci = (anio.cargosIniciales || {})[cuentaId];
+    const fijos = (anio.cargosTarjeta || {})[cuentaId] || {};
+    const res = [];
+    let cargado = 0;
+    for (let m = ini; m <= 12; m++) {
+      let imp;
+      if (fijos[m] !== undefined && fijos[m] !== null && fijos[m] !== '') imp = Number(fijos[m]);
+      else if (m === ini) imp = ci !== undefined && ci !== null && ci !== '' ? Number(ci) : -saldoIni;
+      else {
+        const hasta = fechaDia(a, m - 1, corte);
+        let deuda = saldoIni + cargado;
+        mov.forEach(mv => { if (mv.fecha <= hasta) deuda += mv.importe; });
+        imp = -deuda;
+      }
+      imp = r2(Math.max(0, imp));
+      cargado += imp;
+      if (imp) res.push({ mes: m, fecha: fechaDia(a, m, cargo), importe: imp, origen: cu.pagaDesde, destino: cuentaId });
+    }
+    return res;
+  }
+
+  /** Lo que una tarjeta debe a 31 de diciembre y lo que de eso se cargará el primer día de cargo del año siguiente. */
+  function deudaTarjetaFinAnio(catalogo, anio, cuentaId, simulacion) {
+    const cu = catalogo.cuentas.find(c => c.id === cuentaId);
+    const { corte } = datosTarjeta(cu);
+    const mov = movimientosCuenta(catalogo, anio, cuentaId, { simulacion }).filter(mv => simulacion || mv.pagado);
+    const saldoIni = Number((anio.saldosIniciales || {})[cuentaId]) || 0;
+    const saldo = hasta => r2(mov.reduce((s, mv) => mv.fecha <= hasta ? s + mv.importe : s, saldoIni));
+    return { saldo: saldo(anio.anio + '-12-31'), cargo: r2(Math.max(0, -saldo(fechaDia(anio.anio, 12, corte)))) };
+  }
+
+  /** Movimientos de la cuenta sin los cargos de tarjeta. */
+  function movimientosBase(catalogo, anio, cuentaId) {
     const a = anio.anio, mov = [];
     (anio.conceptos || []).filter(c => c.cuentaId === cuentaId).forEach(c => {
       calcularConcepto(c, anio).meses.forEach((r, i) => {
@@ -296,7 +375,7 @@
       if (t.origen === cuentaId) mov.push({ fecha: t.fecha, importe: -(Number(t.importe) || 0), pagado: true, nombre: 'Traspaso', traspaso: t.id });
       if (t.destino === cuentaId) mov.push({ fecha: t.fecha, importe: Number(t.importe) || 0, pagado: true, nombre: 'Traspaso', traspaso: t.id });
     });
-    return mov.sort((x, y) => x.fecha.localeCompare(y.fecha));
+    return mov;
   }
 
   /**
@@ -308,10 +387,12 @@
     const ini = Number((anio.saldosIniciales || {})[cuentaId]) || 0;
     let real = ini, estimado = ini;
     const pendientes = [];
-    movimientosCuenta(catalogo, anio, cuentaId).forEach(mv => {
-      if (mv.fecha > fecha || (opciones.sinTraspaso && mv.traspaso === opciones.sinTraspaso)) return;
+    const vale = mv => mv.fecha <= fecha && !(opciones.sinTraspaso && mv.traspaso === opciones.sinTraspaso);
+    movimientosCuenta(catalogo, anio, cuentaId).forEach(mv => { if (vale(mv) && mv.pagado) real += mv.importe; });
+    movimientosCuenta(catalogo, anio, cuentaId, { simulacion: true }).forEach(mv => {
+      if (!vale(mv)) return;
       estimado += mv.importe;
-      if (mv.pagado) real += mv.importe; else pendientes.push(mv);
+      if (!mv.pagado) pendientes.push(mv);
     });
     return { real: r2(real), estimado: r2(estimado), pendientes };
   }
@@ -346,10 +427,15 @@
       if (usaHucha(c)) huchas[c.id] = calc.conceptos[c.id].huchaFinal;
     });
     const saldos = {};
-    catalogo.cuentas.forEach(cu => { saldos[cu.id] = calc.porCuenta[cu.id].saldo[11]; });
+    const cargos = {};
+    catalogo.cuentas.forEach(cu => {
+      saldos[cu.id] = calc.porCuenta[cu.id].saldo[11];
+      if (esTarjeta(cu)) cargos[cu.id] = deudaTarjetaFinAnio(catalogo, anio, cu.id, false).cargo;
+    });
     return {
       anio: anio.anio + 1,
       saldosIniciales: saldos,
+      cargosIniciales: cargos,
       huchasIniciales: huchas,
       conceptos: copia.conceptos,
       ingresos: copia.ingresos,
@@ -363,6 +449,7 @@
   global.Calc = {
     MESES, MESES_CORTOS, FRECUENCIAS, r2, usaHucha, importeMensual, esMesPago, mesesHastaPago,
     calcularConcepto, calcularIngreso, calcularAnio, crearAnioSiguiente, fechaExtra, mesExtra, extrasDelAnio,
-    traspasosDelAnio, movimientosCuenta, saldoEnFecha, mesInicio, crearAnioAnterior
+    traspasosDelAnio, movimientosCuenta, saldoEnFecha, mesInicio, crearAnioAnterior,
+    esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio
   };
 })(typeof window !== 'undefined' ? window : globalThis);

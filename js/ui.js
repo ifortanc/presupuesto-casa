@@ -357,6 +357,7 @@
     a.ingresosValores = a.ingresosValores || {};
     a.extras = a.extras || [];
     a.transferencias = a.transferencias || [];
+    a.cargosIniciales = a.cargosIniciales || {};
     a.extras.forEach(x => { x.fecha = Calc.fechaExtra(x, a); x.mes = Number(x.fecha.slice(5, 7)); });
   }
 
@@ -420,7 +421,7 @@
   function cuentasActivas() {
     const ids = S.catalogo.cuentas.map(c => c.id).filter(id => {
       const t = S.calc.porCuenta[id];
-      return t.ingresoMedio || t.gastos.some(Boolean) || (S.vista !== 'presupuesto' && (Number(S.anio.saldosIniciales[id]) || 0));
+      return t.ingresoMedio || t.gastos.some(Boolean) || (S.vista !== 'presupuesto' && ((Number(S.anio.saldosIniciales[id]) || 0) || t.salidas.some(Boolean) || t.traspasos.some(Boolean)));
     });
     const sa = S.calc.porCuenta[''];
     if (sa.gastos.some(Boolean) || sa.salidas.some(Boolean)) ids.push('');
@@ -453,7 +454,7 @@
       const t = S.calc.porCuenta[id];
       const serie = S.vista === 'presupuesto' ? t.diferencia : t.saldoLibre;
       const meses = serie.map((v, i) => v < 0 && !fuera(i) ? MESES_CORTOS[i] : null).filter(Boolean);
-      if (meses.length && id !== '') rojos.push(`<b>${esc(nombreCuenta(id))}</b>: ${meses.join(', ')}`);
+      if (meses.length && id !== '' && !Calc.esTarjeta(cuenta(id))) rojos.push(`<b>${esc(nombreCuenta(id))}</b>: ${meses.join(', ')}`);
     });
     if (rojos.length) {
       av.push(`<div class="aviso rojo">${S.vista === 'presupuesto' ? 'Gastos por encima de los ingresos' : S.vista === 'simulacion' ? 'Simulación: saldo negativo' : 'Saldo libre negativo'} — ${rojos.join(' · ')}</div>`);
@@ -629,8 +630,9 @@
     const cab = `<thead><tr>${tituloSup(sim ? 'Saldo previsto por banco' : 'Saldo libre por banco')}<th></th><th></th><th>Saldo ${ini() > 1 ? '1 ' + MESES_CORTOS[ini() - 1].toLowerCase() : '1 ene'}</th><th></th><th></th>${meses}<th>Fin de año</th></tr></thead>`;
     const filas = ids.filter(id => id !== '').map(id => {
       const t = S.calc.porCuenta[id];
-      return `<tr><td class="col-concepto">${punto(id)}<b>${esc(nombreCuenta(id))}</b></td><td></td><td></td><td class="num">${fmt(Number(S.anio.saldosIniciales[id]) || 0)}</td><td></td><td></td>${
-        t.saldoLibre.map((v, i) => fuera(i) ? '<td></td>' : `<td class="num ${v < 0 ? 'rojo' : ''}">${fmt(v)}</td>`).join('')}<td class="num ${t.saldoLibre[11] < 0 ? 'neg' : ''}">${fmt(t.saldoLibre[11])}</td></tr>`;
+      const tarjeta = Calc.esTarjeta(cuenta(id)); // en una tarjeta el saldo negativo es lo que se debe: no es un aviso
+      return `<tr><td class="col-concepto">${punto(id)}<b>${esc(nombreCuenta(id))}</b>${tarjeta ? ' <span class="etq">debe</span>' : ''}</td><td></td><td></td><td class="num">${fmt(Number(S.anio.saldosIniciales[id]) || 0)}</td><td></td><td></td>${
+        t.saldoLibre.map((v, i) => fuera(i) ? '<td></td>' : `<td class="num ${v < 0 && !tarjeta ? 'rojo' : ''}">${fmt(v)}</td>`).join('')}<td class="num ${t.saldoLibre[11] < 0 && !tarjeta ? 'neg' : ''}">${fmt(t.saldoLibre[11])}</td></tr>`;
     });
     [['Entradas', T.ingresosReal, false, false], [sim ? 'Pagos previstos' : 'Pagos realizados', T.salidas, false, false], [sim ? 'Saldo previsto total' : 'Saldo libre total', T.saldoLibre, true, true]].forEach(([etq, serie, esSaldo, alerta]) => {
       const fin = esSaldo ? serie[11] : sum(serie);
@@ -725,6 +727,19 @@
         return `<tr class="clic" data-editar-traspaso="${t.id}"><td class="col-concepto"><a href="#" data-editar-traspaso="${t.id}">${esc(t.nota || 'Traspaso')}</a></td><td class="partida">Traspaso</td><td class="num fecha">${fmtFecha(t.fecha)}</td><td>${esc(nombreCuenta(t.origen))} → ${esc(nombreCuenta(t.destino))}</td><td></td><td></td>${celdas}<td class="num">${fmt(t.importe)}</td></tr>`;
       });
       grupo('g:__traspasos', 'Traspasos entre cuentas', serie, fs);
+    }
+
+    // Cargos de las tarjetas en la cuenta que las paga (se calculan solos).
+    const cargos = pres ? [] : S.catalogo.cuentas.filter(Calc.esTarjeta).filter(cu => pasaCuenta(cu.id) || pasaCuenta(cu.pagaDesde))
+      .flatMap(cu => Calc.cargosTarjeta(S.catalogo, S.anio, cu.id, sim).map(l => Object.assign({ cu }, l)));
+    if (cargos.length && !F.frec && !F.importe) {
+      const serie = Array(12).fill(0);
+      const fs = cargos.map(l => {
+        serie[l.mes - 1] += l.importe;
+        const celdas = MESES.map((_, i) => `<td class="num traspaso">${i + 1 === l.mes ? fmt(l.importe) : ''}</td>`).join('');
+        return `<tr title="Se calcula solo: lo comprado con la tarjeta hasta el día de corte del mes anterior"><td class="col-concepto">Cargo ${esc(l.cu.nombre)}</td><td class="partida">Tarjeta</td><td class="num fecha">${fmtFecha(l.fecha)}</td><td>${esc(nombreCuenta(l.origen))} → ${esc(l.cu.nombre)}</td><td></td><td></td>${celdas}<td class="num">${fmt(l.importe)}</td></tr>`;
+      });
+      grupo('g:__cargos', 'Cargos de tarjeta', serie, fs);
     }
 
     const conceptosPlegados = estaPlegado('conceptos');
@@ -944,11 +959,11 @@
   }
 
   function htmlAjustes() {
-    const cuentas = S.catalogo.cuentas.map(c => `<tr class="clic" data-editar-cuenta="${c.id}"><td><span class="punto" style="background:${c.color}"></span>${esc(c.nombre)}</td><td class="num">${fmt(Number(S.anio.saldosIniciales[c.id]) || 0)}</td></tr>`).join('');
+    const cuentas = S.catalogo.cuentas.map(c => `<tr class="clic" data-editar-cuenta="${c.id}"><td><span class="punto" style="background:${c.color}"></span>${esc(c.nombre)}${Calc.esTarjeta(c) ? ` <span class="etq">tarjeta · la paga ${esc(nombreCuenta(c.pagaDesde))}</span>` : ''}</td><td class="num">${fmt(Number(S.anio.saldosIniciales[c.id]) || 0)}</td></tr>`).join('');
     const chips = (lista, tipo) => lista.map((p, k) => `<span class="chip">${esc(p)}<button type="button" data-quitar-${tipo}="${k}" aria-label="Quitar ${esc(p)}">×</button></span>`).join('');
     return `
       <div class="panel"><h2>Cuentas</h2>
-        <p class="ayuda">El saldo inicial es lo que hay en la cuenta el 1 de enero de ${S.anio.anio}; la vista de tesorería parte de él.</p>
+        <p class="ayuda">El saldo inicial es lo que hay en la cuenta el ${nombreInicio()} de ${S.anio.anio}; la vista de tesorería parte de él. En una tarjeta de crédito, el saldo es lo que se debe (en negativo).</p>
         <table class="lista"><thead><tr><th>Cuenta</th><th class="num">Saldo a ${nombreInicio()}</th></tr></thead><tbody>${cuentas}</tbody></table>
         <div class="fila-botones" style="margin-top:10px"><button type="button" class="btn" data-nueva-cuenta>+ Nueva cuenta</button></div></div>
       ${htmlTraspasos()}
@@ -963,6 +978,7 @@
         <div class="fila-botones">
           <button type="button" class="btn sec" data-exportar>Descargar copia (JSON)</button>
           <label class="btn sec" style="display:inline-block">Cargar copia (JSON)<input type="file" accept=".json,application/json" data-importar hidden></label>
+          <label class="btn sec" style="display:inline-block" title="Sustituye solo los años que contiene el archivo; el resto de años no se toca">Cargar años de una copia<input type="file" accept=".json,application/json" data-importar-anios hidden></label>
           ${Storage.enOneDrive() ? '' : '<button type="button" class="btn peligro" data-reset>Volver a los datos de prueba</button>'}
         </div></div>`;
   }
@@ -1300,12 +1316,27 @@
 
   function dlgCuenta(id) {
     const c = id ? cuenta(id) : { nombre: '', color: '#0ea5e9' };
+    const pagadoras = S.catalogo.cuentas.filter(x => x.id !== id && !Calc.esTarjeta(x)).map(x => [x.id, x.nombre]);
+    const usanModo = m => S.anio.conceptos.filter(x => x.modoPago === m && x.cuentaId !== id).length;
+    const modos = S.catalogo.modosPago.filter(usanModo).map(m => [m, `${m} (${usanModo(m)})`]);
     abrirDialogo(`
       <h2>${id ? 'Editar cuenta' : 'Nueva cuenta'}</h2>
       <label>Nombre<input name="nombre" value="${esc(c.nombre)}"></label>
       <div class="dos">
         <label>Color<input type="color" name="color" value="${c.color}"></label>
         <label>Saldo a ${nombreInicio()} de ${S.anio.anio}<input name="saldo" inputmode="decimal" value="${id ? (S.anio.saldosIniciales[id] ?? '') : ''}"></label>
+      </div>
+      <label>Tipo<select name="tipo">${opciones([['', 'Cuenta bancaria'], ['tarjeta', 'Tarjeta de crédito (se carga después)']], c.tipo || '')}</select></label>
+      <div data-solo-tarjeta>
+        <p class="ayuda" style="margin:0">Las compras se acumulan en la tarjeta (su saldo es lo que se debe, en negativo). El día de cargo, la cuenta que la paga liquida lo comprado hasta el día de corte del mes anterior.</p>
+        <label>Se paga desde<select name="pagaDesde">${opciones(pagadoras, c.pagaDesde)}</select></label>
+        <div class="dos">
+          <label>Día de corte<input name="diaCorte" type="number" min="1" max="31" value="${c.diaCorte || 27}"></label>
+          <label>Día de cargo<input name="diaCargo" type="number" min="1" max="28" value="${c.diaCargo || 1}"></label>
+        </div>
+        <label>Cargo del ${nombreInicio()} de ${S.anio.anio}<input name="cargoInicial" inputmode="decimal" value="${id ? (S.anio.cargosIniciales[id] ?? '') : ''}" placeholder="Toda la deuda inicial"></label>
+        <p class="ayuda" style="margin:0">Lo que se carga ese día: lo comprado hasta el corte anterior. Si se deja vacío, se carga toda la deuda inicial.</p>
+        ${modos.length ? `<label>Pasar a esta tarjeta los gastos de ${S.anio.anio} con forma de pago<select name="moverModo">${opciones([['', 'No pasar ninguno']].concat(modos), '')}</select></label>` : ''}
       </div>
       <div class="acciones">
         ${id ? '<button type="button" class="btn peligro izq" data-accion="borrar">Borrar</button>' : ''}
@@ -1315,6 +1346,8 @@
       borrar: () => {
         const usada = S.anio.conceptos.some(x => x.cuentaId === id) || S.anio.ingresos.some(x => x.cuentaId === id) || S.anio.extras.some(x => x.cuentaId === id) || S.anio.transferencias.some(x => x.origen === id || x.destino === id);
         if (usada) { alert('Esta cuenta se usa en conceptos, ingresos o extras. Cámbialos de cuenta antes de borrarla.'); return false; }
+        const tarjeta = S.catalogo.cuentas.find(x => Calc.esTarjeta(x) && x.pagaDesde === id);
+        if (tarjeta) { alert(`Con esta cuenta se paga la tarjeta "${tarjeta.nombre}". Cámbialo antes de borrarla.`); return false; }
         if (!confirm(`¿Borrar la cuenta "${c.nombre}"?`)) return false;
         S.catalogo.cuentas = S.catalogo.cuentas.filter(x => x.id !== id);
         delete S.anio.saldosIniciales[id];
@@ -1324,13 +1357,36 @@
         if (!d.nombre.trim()) { alert('Indica un nombre.'); return false; }
         const saldo = leerImporte(d.saldo, false);
         if (saldo === undefined) return false;
+        const esT = d.tipo === 'tarjeta';
+        if (esT && !d.pagaDesde) { alert('Indica desde qué cuenta se paga la tarjeta.'); return false; }
+        const cargo = esT ? leerImporte(d.cargoInicial, false) : null;
+        if (cargo === undefined) return false;
         const obj = id ? c : { id: nuevoId('k') };
         Object.assign(obj, { nombre: d.nombre.trim(), color: d.color });
+        if (esT) Object.assign(obj, { tipo: 'tarjeta', pagaDesde: d.pagaDesde, diaCorte: Math.min(31, Math.max(1, Number(d.diaCorte) || 27)), diaCargo: Math.min(28, Math.max(1, Number(d.diaCargo) || 1)) });
+        else ['tipo', 'pagaDesde', 'diaCorte', 'diaCargo'].forEach(k => delete obj[k]);
         if (!id) S.catalogo.cuentas.push(obj);
         if (saldo === null) delete S.anio.saldosIniciales[obj.id]; else S.anio.saldosIniciales[obj.id] = saldo;
+        if (cargo === null) delete S.anio.cargosIniciales[obj.id]; else S.anio.cargosIniciales[obj.id] = cargo;
+        if (esT && d.moverModo) {
+          const mov = S.anio.conceptos.filter(x => x.modoPago === d.moverModo && x.cuentaId !== obj.id);
+          mov.forEach(x => { x.cuentaId = obj.id; });
+          alert(`${mov.length} gastos de ${S.anio.anio} pasados a ${obj.nombre}.`);
+        }
         guardar();
       }
     });
+    ajustarDlgCuenta();
+  }
+
+  /** En el diálogo de cuenta, muestra los datos de tarjeta solo si el tipo es tarjeta. */
+  function ajustarDlgCuenta() {
+    const sel = dlgForm.querySelector('select[name="tipo"]');
+    const caja = dlgForm.querySelector('[data-solo-tarjeta]');
+    if (!sel || !caja) return;
+    const ajustar = () => { caja.style.display = sel.value === 'tarjeta' ? '' : 'none'; };
+    sel.addEventListener('change', ajustar);
+    ajustar();
   }
 
   function dlgTexto(titulo, alGuardar) {
@@ -1388,6 +1444,7 @@
     main.addEventListener('input', e => { if (e.target.matches('[data-tr]')) actualizarTraspaso(); });
     main.addEventListener('change', e => {
       if (e.target.matches('[data-importar]')) importar(e.target.files[0]);
+      if (e.target.matches('[data-importar-anios]')) importarAnios(e.target.files[0]);
       if (e.target.matches('[data-filtro]')) ponerFiltro(e.target.dataset.filtro, e.target.value);
       if (e.target.matches('[data-tr]')) actualizarTraspaso();
       if (e.target.matches('[data-pin-min]')) { Bloqueo.minutos = Number(e.target.value); estado('Bloqueo tras ' + e.target.value + ' min sin usar'); }
@@ -1460,7 +1517,7 @@
       <h2>Pasar saldos a 1 de enero de ${sig}</h2>
       <table class="lista"><thead><tr><th>Cuenta</th><th class="num">Con lo pagado</th><th class="num">Estimado</th><th class="num">Ahora en ${sig}</th></tr></thead><tbody>${tabla}</tbody></table>
       <p class="ayuda" style="margin:0"><b>Con lo pagado</b>: saldo a 31/12/${a} contando solo los pagos marcados como pagados (como en Tesorería).
-        <b>Estimado</b>: contando además los pagos previstos aún sin marcar (como en Simulación).${pend ? ` Quedan <b>${pend}</b> pagos sin marcar como pagados.` : ' Todos los pagos están marcados como pagados.'}</p>
+        <b>Estimado</b>: contando además los pagos previstos aún sin marcar (como en Simulación).${pend ? ` Quedan <b>${pend}</b> pagos sin marcar como pagados.` : ' Todos los pagos están marcados como pagados.'} En las tarjetas se pasa también lo que se cargará el 1 de enero (lo comprado hasta el día de corte de diciembre).</p>
       <label>¿Qué saldos paso?<select name="cual">
         <option value="real" ${pend ? '' : 'selected'}>Con lo pagado</option>
         <option value="estimado" ${pend ? 'selected' : ''}>Estimado</option></select></label>
@@ -1471,6 +1528,11 @@
       guardar: async d => {
         siguiente.saldosIniciales = siguiente.saldosIniciales || {};
         filas.forEach(f => { siguiente.saldosIniciales[f.c.id] = d.cual === 'estimado' ? f.estimado : f.real; });
+        // Tarjetas: lo que se cargará el primer día de cargo del año siguiente (lo comprado hasta el corte de diciembre).
+        siguiente.cargosIniciales = siguiente.cargosIniciales || {};
+        filas.filter(f => Calc.esTarjeta(f.c)).forEach(f => {
+          siguiente.cargosIniciales[f.c.id] = Calc.deudaTarjetaFinAnio(S.catalogo, S.anio, f.c.id, d.cual === 'estimado').cargo;
+        });
         try {
           await Storage.guardarAnio(siguiente);
           estado(`Saldos pasados a 1 de enero de ${sig}`);
@@ -1514,6 +1576,35 @@
       estado('Copia cargada');
     } catch (e) {
       alert('No se ha podido cargar la copia: ' + e.message);
+    }
+  }
+
+  /**
+   * Carga solo los años que contiene una copia (sustituyéndolos) y añade al catálogo las cuentas,
+   * partidas y formas de pago que falten. No toca los demás años ni cambia las cuentas que ya existen.
+   */
+  async function importarAnios(file) {
+    if (!file) return;
+    try {
+      const obj = JSON.parse(await file.text());
+      if (!obj || obj.formato !== 'presupuesto-casa' || !obj.archivos) throw new Error('El archivo no es una copia de esta aplicación.');
+      const anios = Object.keys(obj.archivos).map(f => /^anio-(\d{4})\.json$/.exec(f)).filter(Boolean).map(m => Number(m[1])).sort();
+      if (!anios.length) throw new Error('La copia no contiene ningún año.');
+      const cat = obj.archivos['catalogo.json'] || {};
+      const nuevas = (cat.cuentas || []).filter(c => !S.catalogo.cuentas.some(x => x.id === c.id));
+      const lista = anios.map(a => `${a}${S.anios.includes(a) ? ' (sustituye al actual)' : ' (nuevo)'}`).join(', ');
+      const dest = Storage.enOneDrive() ? 'OneDrive (también lo verá tu pareja)' : 'este navegador';
+      if (!confirm(`Se cargarán en ${dest} estos años: ${lista}.${nuevas.length ? ' Se añadirán las cuentas: ' + nuevas.map(c => c.nombre).join(', ') + '.' : ''} Los demás años no se tocan. ¿Continuar?`)) return;
+      nuevas.forEach(c => S.catalogo.cuentas.push(c));
+      (cat.partidas || []).forEach(p => { if (!S.catalogo.partidas.includes(p)) S.catalogo.partidas.push(p); });
+      (cat.modosPago || []).forEach(p => { if (!S.catalogo.modosPago.includes(p)) S.catalogo.modosPago.push(p); });
+      await Storage.guardarCatalogo(S.catalogo);
+      for (const a of anios) await Storage.guardarAnio(obj.archivos[`anio-${a}.json`]);
+      S.anios = await Storage.aniosDisponibles();
+      await abrirAnio(anios[0]);
+      estado('Años cargados: ' + anios.join(', '));
+    } catch (e) {
+      alert('No se han podido cargar los años: ' + e.message);
     }
   }
 

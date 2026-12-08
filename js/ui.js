@@ -343,6 +343,7 @@
   async function abrirAnio(a) {
     S.anio = await Storage.leerAnio(a);
     normalizarAnio(S.anio);
+    mesDia = null;
     // Año anterior: para comprobar que el punto de partida coincide con su 31 de diciembre.
     S.anterior = null;
     if (S.anios.includes(a - 1)) {
@@ -537,10 +538,42 @@
   }
 
   // ---------- Pestaña Meses ----------
-  function gruposConceptos() {
+  // Mes cuya fecha se muestra en la columna Día y por la que se ordena (por defecto, el mes actual).
+  let mesDia = null;
+  function mesDiaActual() {
+    if (mesDia && mesDia >= ini()) return mesDia;
+    const h = new Date(), y = h.getFullYear();
+    return S.anio.anio === y ? Math.max(ini(), h.getMonth() + 1) : S.anio.anio < y ? 12 : ini();
+  }
+  const fechaDelMes = (m, d) => `${S.anio.anio}-${String(m).padStart(2, '0')}-${String(Math.min(Number(d) || 1, new Date(S.anio.anio, m, 0).getDate())).padStart(2, '0')}`;
+  const ddmm = iso => iso ? iso.slice(8, 10) + '/' + iso.slice(5, 7) : '';
+  /** Fecha del gasto en el mes m: la real si ya se ha pagado según el banco (la más antigua); si no, la prevista. Sin pago ese mes, ninguna. */
+  function fechaConcepto(c, m) {
+    const r = S.calc && S.calc.conceptos[c.id] ? S.calc.conceptos[c.id].meses[m - 1] : null;
+    const pagos = (r && r.pagos) || [];
+    if (pagos.length) return { fecha: pagos.map(p => p.fecha).sort()[0], real: true };
+    // Sin pago ese mes (p. ej. un trimestral fuera de su mes), no hay fecha.
+    if (!r || !(r.salida || r.pendiente)) return { fecha: null, real: false };
+    return { fecha: c.dia ? fechaDelMes(m, c.dia) : null, real: false };
+  }
+  /** Fecha del ingreso en el mes m: la del banco si ya se ha cobrado desde el extracto; si no, la prevista. */
+  function fechaIngreso(g, m) {
+    const e = ((S.anio.ingresosValores[g.id] || {})[m]) || {};
+    const movs = (e.movs || []).map(id => (S.anio.movimientosBanco.find(x => x.id === id) || {}).fecha).filter(Boolean).sort();
+    return movs.length ? { fecha: movs[0], real: true } : { fecha: fechaDelMes(m, g.dia), real: false };
+  }
+  /** Clave de orden: la fecha del mes m o, sin mes, el día de cargo. Sin fecha, al final. */
+  const claveOrden = (c, m) => m ? fechaConcepto(c, m).fecha : (c.dia ? String(c.dia).padStart(2, '0') : null);
+  const compararFecha = (m, signo = 1) => (a, b) => {
+    const fa = claveOrden(a, m), fb = claveOrden(b, m);
+    if (!fa || !fb) return (!fa) - (!fb) || a.nombre.localeCompare(b.nombre);
+    return signo * fa.localeCompare(fb) || a.nombre.localeCompare(b.nombre);
+  };
+
+  function gruposConceptos(m) {
     const orden = S.catalogo.partidas;
     const grupos = new Map();
-    const lista = [...S.anio.conceptos].sort((a, b) => (Number(a.dia) || 99) - (Number(b.dia) || 99) || a.nombre.localeCompare(b.nombre));
+    const lista = [...S.anio.conceptos].sort(compararFecha(m));
     lista.forEach(c => {
       const p = c.partida || 'Sin partida';
       if (!grupos.has(p)) grupos.set(p, []);
@@ -559,15 +592,9 @@
     localStorage.setItem('ui:ordenDia', ordenDia);
     render();
   }
-  /** Conceptos ordenados por día (los que no tienen día van al final). */
-  function conceptosPorDia() {
-    const s = ordenDia === 'desc' ? -1 : 1;
-    const dia = c => Number(c.dia) || null;
-    return [...S.anio.conceptos].sort((a, b) => {
-      const da = dia(a), db = dia(b);
-      if (da === null || db === null) return (da === null) - (db === null) || a.nombre.localeCompare(b.nombre);
-      return s * (da - db) || a.nombre.localeCompare(b.nombre);
-    });
+  /** Conceptos ordenados por la fecha del mes m (sin mes, por día de cargo); los que no tienen fecha van al final. */
+  function conceptosPorDia(m) {
+    return [...S.anio.conceptos].sort(compararFecha(m, ordenDia === 'desc' ? -1 : 1));
   }
   // Filtros de gastos: cuenta ('' todas, '__sin' sin asignar), frecuencia ('' todas, 'NM' no mensuales) e importes ('' todos, 'real', 'calc').
   const F = Object.assign({ cuenta: '', frec: '', importe: '' }, JSON.parse(localStorage.getItem('ui:filtros') || '{}'));
@@ -602,9 +629,9 @@
   // Los ingresos solo se filtran por cuenta; con otros filtros se ocultan, porque el filtro es de gastos.
   const pasaIngreso = ing => pasaCuenta(ing.cuentaId) && !F.frec && !F.importe;
 
-  /** Grupos a mostrar: por partida, o uno solo ordenado por día. Aplica los filtros (m = mes, en el móvil). */
-  function gruposVista(m) {
-    const g = ordenDia ? [['Gastos por día', conceptosPorDia(), 'g:__pordia']] : gruposConceptos().map(([p, l]) => [p, l, 'g:' + p]);
+  /** Grupos a mostrar: por partida, o uno solo ordenado por fecha. Aplica los filtros (m = mes, en el móvil) y ordena por la fecha de mOrden. */
+  function gruposVista(m, mOrden = m) {
+    const g = ordenDia ? [['Gastos por fecha', conceptosPorDia(mOrden), 'g:__pordia']] : gruposConceptos(mOrden).map(([p, l]) => [p, l, 'g:' + p]);
     return g.map(([p, l, k]) => [p, l.filter(c => pasaConcepto(c, m)), k]).filter(([, l]) => l.length);
   }
 
@@ -621,8 +648,9 @@
       <select data-filtro="importe" aria-label="Importes">${imps}</select>
       ${hayFiltros() ? `<span class="cuantos-filtro">${n} de ${S.anio.conceptos.length} conceptos</span><button type="button" class="btn sec" data-quitar-filtros>Quitar filtros</button>` : ''}</div>`;
   }
-  const thDia = (cl = '') => `<th class="ordenable ${cl}" data-ordenar-dia title="Pulsa para ordenar por día de cargo (orden actual: ${
-    ordenDia === 'asc' ? 'del 1 al 31' : ordenDia === 'desc' ? 'del 31 al 1' : 'por partida'})">Día ${ordenDia === 'asc' ? '▲' : ordenDia === 'desc' ? '▼' : '⇅'}</th>`;
+  const thDia = (cl = '', conMes = false) => `<th class="ordenable ${cl}" data-ordenar-dia title="Pulsa para ordenar por fecha (orden actual: ${
+    ordenDia === 'asc' ? 'de la más antigua a la más reciente' : ordenDia === 'desc' ? 'de la más reciente a la más antigua' : 'por partida y, dentro de cada una, por fecha'})${conMes ? '. En el desplegable eliges de qué mes es la fecha: la real si ya se ha pagado, la prevista si no' : ''}">${conMes ? 'Fecha' : 'Día'} ${ordenDia === 'asc' ? '▲' : ordenDia === 'desc' ? '▼' : '⇅'}${
+    conMes ? ` <select data-mes-dia aria-label="Mes de la fecha">${MESES_CORTOS.map((n, i) => i + 1 < ini() ? '' : `<option value="${i + 1}" ${i + 1 === mesDiaActual() ? 'selected' : ''}>${n}</option>`).join('')}</select>` : ''}</th>`;
 
   function tituloCelda(c, r, m) {
     const partes = [`${c.nombre} · ${MESES[m - 1]}`];
@@ -660,7 +688,7 @@
   }
 
   // Mismas anchuras de columna en los dos paneles para que los meses queden alineados.
-  const COLS = `<colgroup><col style="width:230px"><col style="width:120px"><col style="width:88px"><col style="width:125px"><col style="width:100px"><col style="width:100px">${'<col style="width:86px">'.repeat(12)}<col style="width:108px"></colgroup>`;
+  const COLS = `<colgroup><col style="width:230px"><col style="width:120px"><col style="width:118px"><col style="width:125px"><col style="width:100px"><col style="width:100px">${'<col style="width:86px">'.repeat(12)}<col style="width:108px"></colgroup>`;
 
   // Secciones plegadas; se recuerdan entre visitas.
   const plegado = new Set(JSON.parse(localStorage.getItem('ui:plegado') || '[]'));
@@ -732,7 +760,7 @@
 
   function htmlEscritorio() {
     const pres = S.vista === 'presupuesto', sim = S.vista === 'simulacion';
-    const cab = `<tr><th class="col-concepto izq plegable" data-plegar="conceptos" title="Pulsa para plegar o desplegar">${flecha('conceptos')}Conceptos</th><th class="izq">Partida</th>${thDia()}<th class="izq">Cuenta</th><th class="izq">Frec.</th><th>Importe</th>${MESES_CORTOS.map((m, i) => `<th class="${fuera(i) ? 'fuera' : ''}">${m}</th>`).join('')}<th>Total año</th></tr>`;
+    const cab = `<tr><th class="col-concepto izq plegable" data-plegar="conceptos" title="Pulsa para plegar o desplegar">${flecha('conceptos')}Conceptos</th><th class="izq">Partida</th>${thDia('', true)}<th class="izq">Cuenta</th><th class="izq">Frec.</th><th>Importe</th>${MESES_CORTOS.map((m, i) => `<th class="${fuera(i) ? 'fuera' : ''}">${m}</th>`).join('')}<th>Total año</th></tr>`;
     const filas = [];
     // Añade un grupo: cabecera con el subtotal de cada mes y, si está desplegado, sus filas.
     const grupo = (clave, etiqueta, serie, filasGrupo) => {
@@ -755,13 +783,16 @@
           serie[m - 1] += vale ? r.valor : 0;
           celdas.push(`<td class="num celda ${r.cobrado && r.valor ? 'pagado' : r.manual ? 'manual' : ''}" data-ingreso="${ing.id}" data-mes="${m}" title="${r.cobrado ? 'Cobrado' : 'Aún no cobrado'}">${vale ? fmtCelda(r.valor) : ''}</td>`);
         }
-        return `<tr><td class="col-concepto">${esc(ing.nombre)}</td><td class="partida">Ingresos</td><td></td><td><span class="punto" style="background:${colorCuenta(ing.cuentaId)}"></span>${esc(nombreCuenta(ing.cuentaId))}</td><td></td><td class="num">${fmt(ing.importe)}</td>${celdas.join('')}<td class="num">${fmt(tot)}</td></tr>`;
+        const fi = fechaIngreso(ing, mesDiaActual());
+        const vf = (ing.meses || []).includes(mesDiaActual()) || calcularIngreso(ing, S.anio, mesDiaActual()).valor;
+        return `<tr><td class="col-concepto">${esc(ing.nombre)}</td><td class="partida">Ingresos</td><td class="num fecha ${fi.real ? 'real' : ''}" title="${fi.real ? 'Fecha real (banco)' : 'Fecha prevista'}">${vf ? ddmm(fi.fecha) : ''}</td><td><span class="punto" style="background:${colorCuenta(ing.cuentaId)}"></span>${esc(nombreCuenta(ing.cuentaId))}</td><td></td><td class="num">${fmt(ing.importe)}</td>${celdas.join('')}<td class="num">${fmt(tot)}</td></tr>`;
       });
       grupo('g:__ingresos', 'Ingresos', serie, fs);
     }
 
     // Gastos por partida (o todos juntos, si se ordena por día)
-    gruposVista().forEach(([partida, lista, clave]) => {
+    const mD = mesDiaActual();
+    gruposVista(undefined, mD).forEach(([partida, lista, clave]) => {
       const serie = Array(12).fill(0);
       const fs = lista.map(c => {
         const res = S.calc.conceptos[c.id];
@@ -776,7 +807,7 @@
           return `<td class="${claseCelda(c, r, v)}" data-concepto="${c.id}" data-mes="${i + 1}" title="${esc(tituloCelda(c, r, i + 1))}">${r.pausa ? 'pausa' : fmtCelda(v)}</td>`;
         }).join('');
         const etiquetas = (c.pendiente ? '<span class="etq pend">pendiente</span>' : '') + (conHucha(c) ? `<span class="etq" title="Hucha a final de año">🐷 ${fmt(res.huchaFinal)}</span>` : '');
-        return `<tr><td class="col-concepto"><a href="#" data-editar-concepto="${c.id}">${esc(c.nombre)}</a>${etiquetas}</td><td class="partida" title="${esc(c.partida || '')}">${esc(c.partida || '')}</td><td class="num">${c.dia || ''}</td><td><span class="punto" style="background:${colorCuenta(c.cuentaId)}"></span>${esc(nombreCuenta(c.cuentaId))}</td><td title="${esc(FRECUENCIAS[c.frecuencia].nombre)}">${c.frecuencia}${['T', 'C', 'S', 'A'].includes(c.frecuencia) ? ' · ' + MESES_CORTOS[(c.mesPago || 1) - 1] : ''}</td>${htmlImporteMensual(c)}${celdas}<td class="num">${fmt(tot)}</td></tr>`;
+        return `<tr><td class="col-concepto"><a href="#" data-editar-concepto="${c.id}">${esc(c.nombre)}</a>${etiquetas}</td><td class="partida" title="${esc(c.partida || '')}">${esc(c.partida || '')}</td>${(fc => `<td class="num fecha ${fc.real ? 'real' : ''}" title="${fc.real ? 'Fecha real del pago (banco)' : 'Fecha prevista'}">${ddmm(fc.fecha)}</td>`)(fechaConcepto(c, mD))}<td><span class="punto" style="background:${colorCuenta(c.cuentaId)}"></span>${esc(nombreCuenta(c.cuentaId))}</td><td title="${esc(FRECUENCIAS[c.frecuencia].nombre)}">${c.frecuencia}${['T', 'C', 'S', 'A'].includes(c.frecuencia) ? ' · ' + MESES_CORTOS[(c.mesPago || 1) - 1] : ''}</td>${htmlImporteMensual(c)}${celdas}<td class="num">${fmt(tot)}</td></tr>`;
       });
       grupo(clave, partida, serie, fs);
     });
@@ -851,7 +882,8 @@
         if (!pres && !v) return '';
         const sub = [nombreCuenta(c.cuentaId)];
         if (ordenDia) sub.unshift(c.partida || 'Sin partida'); // agrupado por día: la partida no sale en la cabecera
-        if (c.dia) sub.unshift('día ' + c.dia);
+        const fc = fechaConcepto(c, m);
+        if (fc.fecha) sub.unshift((fc.real ? 'pagado el ' : '') + ddmm(fc.fecha));
         if (r.pausa) sub.push('en pausa');
         else if (conHucha(c) && !r.esPago) sub.push(`aparta para ${MESES_CORTOS[((c.mesPago || 1) - 1)]} · hucha ${fmt(r.hucha)} €`);
         else if (conHucha(c) && r.esPago && c.frecuencia !== 'MH') sub.push(`mes de pago · cubierto con la hucha ${fmt(r.cubierto)} €`);
@@ -875,7 +907,7 @@
 
   // ---------- Pestaña Conceptos ----------
   function htmlConceptos() {
-    const filas = (ordenDia ? conceptosPorDia() : gruposConceptos().flatMap(([, lista]) => lista)).filter(c => pasaConcepto(c)).map(c => {
+    const filas = (ordenDia ? conceptosPorDia() : gruposConceptos().flatMap(([, lista]) => lista)).filter(c => pasaConcepto(c)).map(c => { // por día de cargo
       const f = FRECUENCIAS[c.frecuencia];
       const mensual = c.frecuencia === 'V' ? 0 : (Number(c.importe) || 0) / (f.periodo || 1);
       return `<tr class="clic" data-editar-concepto="${c.id}"><td>${esc(c.nombre)}${c.pendiente ? '<span class="etq pend">pendiente</span>' : ''}</td><td class="ocultar-movil">${esc(c.partida)}</td><td class="ocultar-movil"><span class="punto" style="background:${colorCuenta(c.cuentaId)}"></span>${esc(nombreCuenta(c.cuentaId))}</td><td>${esc(f.nombre)}</td><td class="ocultar-movil">${['T', 'C', 'S', 'A'].includes(c.frecuencia) ? MESES[(c.mesPago || 1) - 1] : ''}</td><td class="num ocultar-movil">${c.dia || ''}</td><td class="num">${fmt(c.importe)}</td><td class="num ocultar-movil">${fmt(mensual)}</td></tr>`;
@@ -1713,7 +1745,7 @@
       let el;
       if ((el = q('[data-od]'))) return accionOneDrive(el.dataset.od);
       if ((el = q('[data-pin]'))) return dlgPin(el.dataset.pin);
-      if (q('[data-ordenar-dia]')) return alternarOrden();
+      if (q('[data-ordenar-dia]') && !t.closest('select')) return alternarOrden();
       if (q('[data-anadir-traspaso]')) return anadirTraspaso();
       if ((el = q('[data-editar-traspaso]'))) { e.preventDefault(); return dlgTraspaso(el.dataset.editarTraspaso); }
       if (q('[data-quitar-filtros]')) { F.cuenta = F.frec = F.importe = ''; return ponerFiltro('cuenta', ''); }
@@ -1755,6 +1787,7 @@
       if (e.target.matches('[data-importar]')) importar(e.target.files[0]);
       if (e.target.matches('[data-importar-anios]')) importarAnios(e.target.files[0]);
       if (e.target.matches('[data-banco-archivo]')) leerArchivoBanco(e.target.files[0]);
+      if (e.target.matches('[data-mes-dia]')) { mesDia = Number(e.target.value); render(); }
       if (e.target.matches('[data-filtro]')) ponerFiltro(e.target.dataset.filtro, e.target.value);
       if (e.target.matches('[data-tr]')) actualizarTraspaso();
       if (e.target.matches('[data-pin-min]')) { Bloqueo.minutos = Number(e.target.value); estado('Bloqueo tras ' + e.target.value + ' min sin usar'); }

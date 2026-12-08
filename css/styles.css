@@ -75,7 +75,7 @@ td.vacio { color: var(--suave); font-style: italic; }
 .panel-sup, .panel-inf { background: var(--panel); border-radius: var(--radio); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
 .panel-sup { overflow: hidden; flex: none; margin-bottom: 10px; }
 .panel-inf { overflow: auto; max-height: calc(100vh - 380px); }
-table.anual { border-collapse: separate; border-spacing: 0; font-size: .85rem; table-layout: fixed; width: 1883px; }
+table.anual { border-collapse: separate; border-spacing: 0; font-size: .85rem; table-layout: fixed; width: 1913px; }
 table.anual th, table.anual td { padding: 5px 8px; border-bottom: 1px solid var(--linea); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .panel-sup table.anual thead th { background: #e2e8f0; color: #334155; }
 .panel-sup table.anual thead .col-concepto { background: #e2e8f0; }
@@ -243,3 +243,5 @@ label.en-linea select { padding: 5px 8px; border: 1px solid #cbd5e1; border-radi
 .panel details > summary::before { content: '▸ '; }
 .panel details[open] > summary::before { content: '▾ '; }
 .fila-reparto { align-items: end; }
+td.fecha.real { color: #047857; font-weight: 600; }
+th[data-ordenar-dia] select { font-size: .75rem; padding: 0 2px; margin-left: 2px; }

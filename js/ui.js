@@ -806,13 +806,23 @@
     return `<td class="num" title="${esc(titulo)}">${fmt(Calc.importeMensual(c))}</td>`;
   }
 
-  /** Movimientos del diario (Tesorería y Simulación) que pasan los filtros. */
+  /**
+   * Movimientos del diario (Tesorería y Simulación) que pasan los filtros. Cada uno lleva la foto de los saldos
+   * de todas las cuentas justo después: real (solo lo ocurrido) y est (lo ocurrido y lo previsto).
+   */
   function filasDiario() {
     const sim = S.vista === 'simulacion';
     const conc = Object.fromEntries(S.anio.conceptos.map(c => [c.id, c]));
     const ext = Object.fromEntries(S.anio.extras.map(x => [x.id, x]));
     const ing = Object.fromEntries(S.anio.ingresos.map(g => [g.id, g]));
-    return Calc.diario(S.catalogo, S.anio, { simulacion: sim, conPrevistos: !sim }).filter(mv => {
+    const real = {}, est = {};
+    S.catalogo.cuentas.forEach(c => { real[c.id] = est[c.id] = Number(S.anio.saldosIniciales[c.id]) || 0; });
+    // Los saldos se calculan con todos los movimientos, y después se filtra.
+    return Calc.diario(S.catalogo, S.anio, { simulacion: sim, conPrevistos: !sim }).map(mv => {
+      real[mv.cuentaId] = mv.saldoReal;
+      est[mv.cuentaId] = mv.saldoEstimado;
+      return Object.assign({ real: Object.assign({}, real), est: Object.assign({}, est) }, mv);
+    }).filter(mv => {
       if (!pasaCuenta(mv.cuentaId)) return false;
       const r = mv.ref || {};
       if (r.tipo === 'concepto') return !conc[r.id] || pasaConcepto(conc[r.id], r.mes);
@@ -820,6 +830,10 @@
       if (r.tipo === 'ingreso') return !ing[r.id] || pasaIngreso(ing[r.id]);
       return !F.frec && !F.importe;
     });
+  }
+  /** Cuentas con columna de saldo en el diario: las que tienen saldo o movimientos (con el filtro de cuenta, solo esa). */
+  function cuentasDiario(filas) {
+    return S.catalogo.cuentas.filter(c => pasaCuenta(c.id) && (Number(S.anio.saldosIniciales[c.id]) || filas.some(mv => mv.cuentaId === c.id)));
   }
   /** Atributos para abrir el diálogo del dato de un movimiento, y si está cambiado en la simulación. */
   function refDiario(mv) {
@@ -835,43 +849,55 @@
     : `<span class="punto" style="background:${colorCuenta(mv.cuentaId)}"></span>${esc(nombreCuenta(mv.cuentaId))}`;
   const nombreDiario = mv => mv.ref && mv.ref.tipo === 'traspaso' ? (mv.nota || 'Traspaso') : mv.nombre;
   // En una tarjeta, el saldo negativo es lo que se debe: no es un aviso.
-  const saldoNeg = (mv, v = mv.saldo) => v < 0 && !Calc.esTarjeta(cuenta(mv.cuentaId));
+  const saldoNeg = (mv, v = mv.saldo, id = mv.cuentaId) => v < 0 && !Calc.esTarjeta(cuenta(id));
 
-  /** Tesorería y Simulación: todos los movimientos en orden de fecha, con el saldo de la cuenta después de cada uno. */
+  /**
+   * Tesorería y Simulación: todos los movimientos en orden de fecha y, en columnas, el saldo de cada banco
+   * justo después. Tesorería: saldos reales y estimados; Simulación: los simulados.
+   */
   function htmlDiario() {
     const sim = S.vista === 'simulacion';
     const filas = filasDiario();
+    const cs = cuentasDiario(filas);
+    const grupos = sim ? [['est', 'Saldo simulado']] : [['real', 'Saldo real'], ['est', 'Saldo estimado']];
+    const nCols = 5 + cs.length * grupos.length;
+    const celdaSaldo = (mv, tipo, c, primera) => {
+      const vacia = tipo === 'real' && !mv.pagado; // en lo previsto no ha cambiado nada real
+      const v = mv[tipo][c.id];
+      const propia = c.id === mv.cuentaId || (mv.ref && mv.ref.tipo === 'traspaso' && (c.id === mv.origen || c.id === mv.destino));
+      return `<td class="num saldo ${primera ? 'ini-grupo' : ''} ${propia ? 'propia' : ''} ${!vacia && saldoNeg(mv, v, c.id) ? 'rojo' : ''}">${vacia ? '' : fmt(v)}</td>`;
+    };
     const html = [];
     let mesAct = 0;
-    filas.forEach((mv, k) => {
+    filas.forEach(mv => {
       const m = Number(mv.fecha.slice(5, 7));
       if (m !== mesAct) {
         mesAct = m;
         const delMes = filas.filter(x => Number(x.fecha.slice(5, 7)) === m);
         const ent = Calc.r2(delMes.filter(x => x.importe > 0).reduce((t, x) => t + x.importe, 0));
         const sal = Calc.r2(delMes.filter(x => x.importe < 0).reduce((t, x) => t - x.importe, 0));
-        html.push(`<tr class="grupo mes-diario" data-mes-diario="${m}"><td colspan="${sim ? 6 : 7}">${MESES[m - 1]} ${S.anio.anio}<span class="tot-mes">Entradas ${fmt(ent)} € · Salidas ${fmt(sal)} €</span></td></tr>`);
+        html.push(`<tr class="grupo mes-diario" data-mes-diario="${m}"><td colspan="5">${MESES[m - 1]} ${S.anio.anio}<span class="tot-mes">Entradas ${fmt(ent)} € · Salidas ${fmt(sal)} €</span></td><td colspan="${nCols - 5}"></td></tr>`);
       }
       const [attrs, esSim] = refDiario(mv);
       const prev = !mv.pagado ? '<span class="etq">previsto</span>' : '';
       html.push(`<tr class="${attrs ? 'clic' : ''} ${esSim ? 'sim' : ''} ${mv.pagado ? '' : 'previsto'}" data-cuenta="${mv.cuentaId}" ${attrs}>
         <td class="num fecha ${mv.banco ? 'real' : ''}" title="${mv.banco ? 'Fecha real (banco)' : mv.pagado ? 'Hecho' : 'Fecha prevista'}">${ddmm(mv.fecha)}</td>
-        <td class="col-concepto">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}${prev}</td>
-        <td class="partida">${esc(mv.partida || '')}</td>
+        <td class="col-concepto" title="${esc(nombreDiario(mv))}">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}${prev}</td>
+        <td class="partida" title="${esc(mv.partida || '')}">${esc(mv.partida || '')}</td>
         <td>${cuentaDiario(mv)}</td>
         <td class="num ${mv.importe > 0 ? 'entrada' : ''}">${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)}</td>
-        ${sim ? `<td class="num saldo ${saldoNeg(mv) ? 'rojo' : ''}" title="Saldo de ${esc(nombreCuenta(mv.cuentaId))} después de este movimiento">${fmt(mv.saldo)}</td>`
-          : `<td class="num saldo ${mv.pagado && saldoNeg(mv, mv.saldoReal) ? 'rojo' : ''}" title="Saldo real de ${esc(nombreCuenta(mv.cuentaId))}: solo lo ya ocurrido">${mv.pagado ? fmt(mv.saldoReal) : ''}</td>
-             <td class="num saldo est ${saldoNeg(mv, mv.saldoEstimado) ? 'rojo' : ''}" title="Saldo estimado de ${esc(nombreCuenta(mv.cuentaId))}: lo ocurrido y lo previsto hasta esta fecha">${fmt(mv.saldoEstimado)}</td>`}</tr>`);
+        ${grupos.map(([tipo]) => cs.map((c, i) => celdaSaldo(mv, tipo, c, i === 0)).join('')).join('')}</tr>`);
     });
+    const cabBanco = c => `<th class="num banco" title="${esc(c.nombre)}"><span class="punto" style="background:${colorCuenta(c.id)}"></span>${esc(c.nombre)}</th>`;
     return `<div class="escritorio diario">
       <div class="panel-sup"><table class="anual">${COLS}${htmlResumenBancos()}</table></div>
       ${htmlFiltros()}
-      <div class="panel-inf"><table class="lista-diario"><colgroup><col style="width:80px"><col><col style="width:170px"><col style="width:200px"><col style="width:120px"><col style="width:130px">${sim ? '' : '<col style="width:130px">'}</colgroup>
-        <thead><tr><th class="num">Fecha</th><th class="izq">Concepto</th><th class="izq">Partida</th><th class="izq">Cuenta</th><th class="num">Importe</th>${sim ? '<th class="num">Saldo de la cuenta</th>' : '<th class="num">Saldo real</th><th class="num">Saldo estimado</th>'}</tr></thead>
-        <tbody>${html.join('') || '<tr><td colspan="7" class="vacio">No hay movimientos que cumplan los filtros.</td></tr>'}</tbody></table></div>
-      <div class="leyenda"><span class="l-rojo">Saldo negativo</span>
-      <span>${sim ? 'Simulación: todos los movimientos, hechos y previstos, en orden de fecha (los previstos en cursiva). Pulsa uno para cambiarlo: queda solo en la simulación (marcado en morado).' : 'Tesorería: lo ocurrido (gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta del extracto) y lo previsto (en cursiva), en orden de fecha. La fecha en verde es la real del banco. Saldo real: solo con lo ocurrido; saldo estimado: con lo ocurrido y lo previsto. El resumen de arriba es el real. Solo de consulta: los cambios se hacen en Presupuesto.'}${sim ? ' La última columna es el saldo de esa cuenta después de cada movimiento.' : ''}</span></div>
+      <div class="panel-inf"><table class="lista-diario" style="width:${600 + cs.length * grupos.length * 112}px"><colgroup><col style="width:62px"><col style="width:210px"><col style="width:110px"><col style="width:120px"><col style="width:98px">${'<col style="width:112px">'.repeat(cs.length * grupos.length)}</colgroup>
+        <thead><tr class="cab1"><th class="num" rowspan="2">Fecha</th><th class="izq" rowspan="2">Concepto</th><th class="izq" rowspan="2">Partida</th><th class="izq" rowspan="2">Cuenta</th><th class="num" rowspan="2">Importe</th>${grupos.map(([, t]) => `<th class="grupo-saldo ini-grupo" colspan="${cs.length}">${t}</th>`).join('')}</tr>
+        <tr class="cab2">${grupos.map(() => cs.map((c, i) => cabBanco(c).replace('class="num banco"', `class="num banco ${i === 0 ? 'ini-grupo' : ''}"`)).join('')).join('')}</tr></thead>
+        <tbody>${html.join('') || `<tr><td colspan="${nCols}" class="vacio">No hay movimientos que cumplan los filtros.</td></tr>`}</tbody></table></div>
+      <div class="leyenda"><span class="l-rojo">Descubierto (saldo negativo)</span>
+      <span>${sim ? 'Simulación: todos los movimientos, hechos y previstos, en orden de fecha (los previstos en cursiva), y el saldo de cada banco justo después. Pulsa uno para cambiarlo: queda solo en la simulación (marcado en morado).' : 'Tesorería: lo ocurrido (gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta del extracto) y lo previsto (en cursiva), en orden de fecha, con el saldo de cada banco justo después. Saldo real: solo con lo ocurrido (vacío en lo previsto); saldo estimado: con lo ocurrido y lo previsto. La fecha en verde es la real del banco. Solo de consulta: los cambios se hacen en Presupuesto.'} En negrita, el banco que mueve cada movimiento.</span></div>
     </div>`;
   }
 

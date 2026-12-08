@@ -181,9 +181,10 @@
   function calcularIngreso(ing, anio, m) {
     const e = (anio.ingresosValores && anio.ingresosValores[ing.id] && anio.ingresosValores[ing.id][m]) || {};
     const manual = e.real !== undefined && e.real !== null && e.real !== '';
-    if (m < mesInicio(anio)) return { valor: 0, manual: false, toca: false };
+    if (m < mesInicio(anio)) return { valor: 0, manual: false, toca: false, cobrado: false };
     const toca = (ing.meses || []).includes(m);
-    return { valor: manual ? Number(e.real) : (toca ? Number(ing.importe) || 0 : 0), manual, toca };
+    // cobrado: ya ha entrado en el banco (asignado desde el extracto o marcado a mano). Solo lo cobrado cuenta en Tesorería.
+    return { valor: manual ? Number(e.real) : (toca ? Number(ing.importe) || 0 : 0), manual, toca, cobrado: !!(e.cobrado || e.banco) };
   }
 
   /**
@@ -247,8 +248,8 @@
       const k = cuentas.includes(ing.cuentaId) ? ing.cuentaId : '';
       let anual = 0;
       for (let m = 1; m <= 12; m++) {
-        const v = calcularIngreso(ing, anio, m).valor;
-        porCuenta[k].ingresosReal[m - 1] += v;
+        const ri = calcularIngreso(ing, anio, m), v = ri.valor;
+        porCuenta[k].ingresosReal[m - 1] += sim || ri.cobrado ? v : 0;
         anual += (m >= mesInicio(anio) && (ing.meses || []).includes(m)) ? Number(ing.importe) || 0 : 0;
       }
       porCuenta[k].ingresoMedio += anual / mesesActivos(anio);
@@ -256,6 +257,7 @@
 
     // Traspasos entre cuentas: restan en la de origen y suman en la de destino (Tesorería y Simulación).
     traspasosDelAnio(anio).forEach(tr => {
+      if (!sim && !traspasoHecho(tr)) return; // en Tesorería, solo los traspasos ya hechos
       const i = Number(tr.fecha.slice(5, 7)) - 1;
       const imp = Number(tr.importe) || 0;
       if (porCuenta[tr.origen]) porCuenta[tr.origen].traspasos[i] -= imp;
@@ -264,6 +266,7 @@
     // Cargos de las tarjetas en la cuenta que las paga.
     catalogo.cuentas.filter(esTarjeta).forEach(cu => {
       cargosTarjeta(catalogo, anio, cu.id, sim).forEach(l => {
+        if (!sim && !l.realizado) return; // en Tesorería, solo los cargos que ya ha hecho el banco
         if (porCuenta[l.origen]) porCuenta[l.origen].traspasos[l.mes - 1] -= l.importe;
         porCuenta[l.destino].traspasos[l.mes - 1] += l.importe;
       });
@@ -307,6 +310,9 @@
     return { porCuenta, total, conceptos, pendientes };
   }
 
+  /** ¿Se ha hecho ya el traspaso? (marcado a mano o enlazado con un movimiento del banco). */
+  const traspasoHecho = t => !!(t.realizado || t.banco);
+
   /** Traspasos del año (con fecha dentro del año). */
   function traspasosDelAnio(anio) {
     return (anio.transferencias || []).filter(t => /^\d{4}-\d{2}-\d{2}$/.test(t.fecha || '') && t.fecha.slice(0, 4) === String(anio.anio));
@@ -329,8 +335,8 @@
       if (cu.id !== cuentaId && cu.pagaDesde !== cuentaId) return;
       cargosTarjeta(catalogo, anio, cu.id, !!opciones.simulacion).forEach(l => {
         const nombre = 'Cargo ' + cu.nombre;
-        if (l.destino === cuentaId) mov.push({ fecha: l.fecha, importe: l.importe, pagado: true, nombre, cargoTarjeta: cu.id });
-        if (l.origen === cuentaId) mov.push({ fecha: l.fecha, importe: -l.importe, pagado: true, nombre, cargoTarjeta: cu.id });
+        if (l.destino === cuentaId) mov.push({ fecha: l.fecha, importe: l.importe, pagado: l.realizado, nombre, cargoTarjeta: cu.id });
+        if (l.origen === cuentaId) mov.push({ fecha: l.fecha, importe: -l.importe, pagado: l.realizado, nombre, cargoTarjeta: cu.id });
       });
     });
     return mov.sort((x, y) => x.fecha.localeCompare(y.fecha));
@@ -364,7 +370,8 @@
       }
       imp = r2(Math.max(0, imp));
       cargado += imp;
-      if (imp) res.push({ mes: m, fecha: fechaDia(a, m, cargo), importe: imp, origen: cu.pagaDesde, destino: cuentaId });
+      // realizado: el importe del cargo viene del extracto del banco.
+      if (imp) res.push({ mes: m, fecha: fechaDia(a, m, cargo), importe: imp, origen: cu.pagaDesde, destino: cuentaId, realizado: fijos[m] !== undefined && fijos[m] !== null && fijos[m] !== '' });
     }
     return res;
   }
@@ -400,14 +407,13 @@
     });
     (anio.ingresos || []).filter(g => g.cuentaId === cuentaId).forEach(g => {
       for (let m = 1; m <= 12; m++) {
-        const v = calcularIngreso(g, anio, m).valor;
-        // Los ingresos son fijos: cuentan siempre como dato real.
-        if (v) mov.push({ fecha: fechaDia(a, m, g.dia), importe: v, pagado: true, nombre: g.nombre });
+        const ri = calcularIngreso(g, anio, m);
+        if (ri.valor) mov.push({ fecha: fechaDia(a, m, g.dia), importe: ri.valor, pagado: ri.cobrado, nombre: g.nombre });
       }
     });
     traspasosDelAnio(anio).forEach(t => {
-      if (t.origen === cuentaId) mov.push({ fecha: t.fecha, importe: -(Number(t.importe) || 0), pagado: true, nombre: 'Traspaso', traspaso: t.id });
-      if (t.destino === cuentaId) mov.push({ fecha: t.fecha, importe: Number(t.importe) || 0, pagado: true, nombre: 'Traspaso', traspaso: t.id });
+      if (t.origen === cuentaId) mov.push({ fecha: t.fecha, importe: -(Number(t.importe) || 0), pagado: traspasoHecho(t), nombre: 'Traspaso', traspaso: t.id });
+      if (t.destino === cuentaId) mov.push({ fecha: t.fecha, importe: Number(t.importe) || 0, pagado: traspasoHecho(t), nombre: 'Traspaso', traspaso: t.id });
     });
     return mov;
   }
@@ -514,6 +520,6 @@
     MESES, MESES_CORTOS, FRECUENCIAS, r2, usaHucha, importeMensual, esMesPago, mesesHastaPago,
     calcularConcepto, calcularIngreso, calcularAnio, crearAnioSiguiente, fechaExtra, mesExtra, extrasDelAnio,
     traspasosDelAnio, movimientosCuenta, saldoEnFecha, mesInicio, crearAnioAnterior,
-    finDeMes, esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio, arrastre, diferenciasArrastre
+    finDeMes, traspasoHecho, esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio, arrastre, diferenciasArrastre
   };
 })(typeof window !== 'undefined' ? window : globalThis);

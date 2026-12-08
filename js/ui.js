@@ -750,9 +750,10 @@
         for (let m = 1; m <= 12; m++) {
           if (m < ini()) { celdas.push('<td></td>'); continue; }
           const r = calcularIngreso(ing, S.anio, m);
-          tot += r.valor;
-          serie[m - 1] += r.valor;
-          celdas.push(`<td class="num celda ${r.manual ? 'manual' : ''}" data-ingreso="${ing.id}" data-mes="${m}">${fmtCelda(r.valor)}</td>`);
+          const vale = S.vista !== 'tesoreria' || r.cobrado; // en Tesorería solo cuenta lo cobrado
+          tot += vale ? r.valor : 0;
+          serie[m - 1] += vale ? r.valor : 0;
+          celdas.push(`<td class="num celda ${r.cobrado && r.valor ? 'pagado' : r.manual ? 'manual' : ''}" data-ingreso="${ing.id}" data-mes="${m}" title="${r.cobrado ? 'Cobrado' : 'Aún no cobrado'}">${vale ? fmtCelda(r.valor) : ''}</td>`);
         }
         return `<tr><td class="col-concepto">${esc(ing.nombre)}</td><td class="partida">Ingresos</td><td></td><td><span class="punto" style="background:${colorCuenta(ing.cuentaId)}"></span>${esc(nombreCuenta(ing.cuentaId))}</td><td></td><td class="num">${fmt(ing.importe)}</td>${celdas.join('')}<td class="num">${fmt(tot)}</td></tr>`;
       });
@@ -801,9 +802,10 @@
       const serie = Array(12).fill(0);
       const fs = traspasos.map(t => {
         const mt = Number(t.fecha.slice(5, 7));
-        serie[mt - 1] += Number(t.importe) || 0;
-        const celdas = MESES.map((_, i) => `<td class="num traspaso">${i + 1 === mt ? fmt(t.importe) : ''}</td>`).join('');
-        return `<tr class="clic" data-editar-traspaso="${t.id}"><td class="col-concepto"><a href="#" data-editar-traspaso="${t.id}">${esc(t.nota || 'Traspaso')}</a></td><td class="partida">Traspaso</td><td class="num fecha">${fmtFecha(t.fecha)}</td><td>${esc(nombreCuenta(t.origen))} → ${esc(nombreCuenta(t.destino))}</td><td></td><td></td>${celdas}<td class="num">${fmt(t.importe)}</td></tr>`;
+        const hecho = Calc.traspasoHecho(t), vale = sim || hecho; // en Tesorería solo los hechos
+        if (vale) serie[mt - 1] += Number(t.importe) || 0;
+        const celdas = MESES.map((_, i) => `<td class="num traspaso ${i + 1 === mt && hecho ? 'pagado' : ''}">${i + 1 === mt && vale ? fmt(t.importe) : ''}</td>`).join('');
+        return `<tr class="clic" data-editar-traspaso="${t.id}"><td class="col-concepto"><a href="#" data-editar-traspaso="${t.id}">${esc(t.nota || 'Traspaso')}</a>${hecho ? '' : '<span class="etq">pendiente</span>'}</td><td class="partida">Traspaso</td><td class="num fecha">${fmtFecha(t.fecha)}</td><td>${esc(nombreCuenta(t.origen))} → ${esc(nombreCuenta(t.destino))}</td><td></td><td></td>${celdas}<td class="num">${fmt(t.importe)}</td></tr>`;
       });
       grupo('g:__traspasos', 'Traspasos entre cuentas', serie, fs);
     }
@@ -814,9 +816,10 @@
     if (cargos.length && !F.frec && !F.importe) {
       const serie = Array(12).fill(0);
       const fs = cargos.map(l => {
-        serie[l.mes - 1] += l.importe;
-        const celdas = MESES.map((_, i) => `<td class="num traspaso">${i + 1 === l.mes ? fmt(l.importe) : ''}</td>`).join('');
-        return `<tr title="Se calcula solo: lo comprado con la tarjeta hasta el día de corte del mes anterior"><td class="col-concepto">Cargo ${esc(l.cu.nombre)}</td><td class="partida">Tarjeta</td><td class="num fecha">${fmtFecha(l.fecha)}</td><td>${esc(nombreCuenta(l.origen))} → ${esc(l.cu.nombre)}</td><td></td><td></td>${celdas}<td class="num">${fmt(l.importe)}</td></tr>`;
+        const vale = sim || l.realizado; // en Tesorería solo los cargos que ya ha hecho el banco
+        if (vale) serie[l.mes - 1] += l.importe;
+        const celdas = MESES.map((_, i) => `<td class="num traspaso ${i + 1 === l.mes && l.realizado ? 'pagado' : ''}">${i + 1 === l.mes && vale ? fmt(l.importe) : ''}</td>`).join('');
+        return `<tr title="${l.realizado ? 'Cargo hecho según el extracto del banco' : 'Se calcula solo: lo comprado con la tarjeta hasta el día de corte del mes anterior. Cuenta en Tesorería cuando aparece en el extracto.'}"><td class="col-concepto">Cargo ${esc(l.cu.nombre)}${l.realizado ? '' : '<span class="etq">pendiente</span>'}</td><td class="partida">Tarjeta</td><td class="num fecha">${fmtFecha(l.fecha)}</td><td>${esc(nombreCuenta(l.origen))} → ${esc(l.cu.nombre)}</td><td></td><td></td>${celdas}<td class="num">${fmt(l.importe)}</td></tr>`;
       });
       grupo('g:__cargos', 'Cargos de tarjeta', serie, fs);
     }
@@ -827,7 +830,7 @@
       ${htmlFiltros()}
       <div class="panel-inf ${conceptosPlegados ? 'plegado' : ''}"><table class="anual">${COLS}<thead>${cab}</thead><tbody>${conceptosPlegados ? '' : (filas.join('') || '<tr><td class="col-concepto vacio">Ningún gasto cumple los filtros.</td></tr>')}</tbody></table></div>
       <div class="leyenda"><span class="l-pago">Mes de pago</span><span class="l-manual">Conocido (aún sin pagar)</span><span class="l-pagado">Pagado</span><span class="l-pausa">En pausa</span><span class="l-rojo">Aviso: ${pres ? 'gasto mayor que ingreso' : 'saldo negativo'}</span>
-      <span>${pres ? 'Presupuesto: el total de cada mes es la suma de lo que se ve en las celdas (en los meses de pago, el pago completo). Pasa el ratón por una celda para ver la hucha.' : sim ? 'Simulación: todos los pagos que tocan cada mes (los mensuales, los no mensuales en su mes de pago y los extras en su fecha), estén pagados o no. Saldo previsto = saldo a ' + nombreInicio() + ' + ingresos − pagos previstos.' : 'Tesorería: solo los gastos marcados como pagados. Saldo libre = saldo a ' + nombreInicio() + ' + ingresos − pagos realizados.'}</span></div>
+      <span>${pres ? 'Presupuesto: el total de cada mes es la suma de lo que se ve en las celdas (en los meses de pago, el pago completo). Pasa el ratón por una celda para ver la hucha.' : sim ? 'Simulación: todos los pagos que tocan cada mes (los mensuales, los no mensuales en su mes de pago y los extras en su fecha), estén pagados o no. Saldo previsto = saldo a ' + nombreInicio() + ' + ingresos − pagos previstos.' : 'Tesorería: solo lo que ya ha ocurrido: gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta que ya ha hecho el banco. Saldo libre = saldo a ' + nombreInicio() + ' + lo cobrado − lo pagado ± lo traspasado.'}</span></div>
     </div>`;
   }
 
@@ -1124,7 +1127,7 @@
     const cs = S.catalogo.cuentas;
     const opc = sel => cs.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.nombre)}</option>`).join('');
     const lista = Calc.traspasosDelAnio(S.anio).sort((x, y) => x.fecha.localeCompare(y.fecha)).map(t =>
-      `<tr class="clic" data-editar-traspaso="${t.id}"><td>${fmtFecha(t.fecha)}</td><td>${esc(nombreCuenta(t.origen))} → ${esc(nombreCuenta(t.destino))}</td><td class="ocultar-movil">${esc(t.nota || '')}</td><td class="num">${fmt(t.importe)}</td></tr>`).join('');
+      `<tr class="clic" data-editar-traspaso="${t.id}"><td>${fmtFecha(t.fecha)}</td><td>${esc(nombreCuenta(t.origen))} → ${esc(nombreCuenta(t.destino))}</td><td class="ocultar-movil">${esc(t.nota || '')}</td><td class="num">${fmt(t.importe)}${Calc.traspasoHecho(t) ? '' : '<span class="etq">pendiente</span>'}</td></tr>`).join('');
     return `<div class="panel" id="panelTraspasos"><h2>Traspasos entre cuentas</h2>
       <p class="ayuda">Elige una fecha y una cuenta para ver el saldo que tendrá ese día. Si aún hay pagos de esos días sin marcar como pagados, verás el <b>estimado</b>. Después indica cuánto traspasar y a qué cuenta. Los traspasos se reflejan en Tesorería y en Simulación.</p>
       <div class="form-traspaso">
@@ -1203,6 +1206,8 @@
         <label>A<select name="destino">${optCuentas(t.destino, false)}</select></label>
       </div>
       <label>Nota<input name="nota" value="${esc(t.nota || '')}"></label>
+      <label class="en-linea"><input type="checkbox" name="realizado" ${Calc.traspasoHecho(t) ? 'checked' : ''} ${t.banco ? 'disabled' : ''}> Ya se ha hecho (cuenta en Tesorería)</label>
+      ${t.banco ? '<p class="ayuda" style="margin:0">Hecho según el extracto del banco.</p>' : ''}
       <div class="info" data-info-tr></div>
       <div class="acciones">
         <button type="button" class="btn peligro izq" data-accion="borrar">Borrar</button>
@@ -1220,7 +1225,7 @@
         if (!(imp > 0)) { alert('El importe tiene que ser mayor que 0.'); return false; }
         if (!d.fecha || d.fecha.slice(0, 4) !== String(a)) { alert(`Indica una fecha de ${a}.`); return false; }
         if (d.origen === d.destino) { alert('La cuenta de origen y la de destino tienen que ser distintas.'); return false; }
-        Object.assign(t, { fecha: d.fecha, importe: imp, origen: d.origen, destino: d.destino, nota: d.nota.trim() });
+        Object.assign(t, { fecha: d.fecha, importe: imp, origen: d.origen, destino: d.destino, nota: d.nota.trim(), realizado: !!d.realizado || undefined });
         guardar();
       }
     });
@@ -1388,6 +1393,8 @@
     abrirDialogo(`
       <h2>${esc(ing.nombre)} · ${MESES[m - 1]}</h2>
       <label>Importe real cobrado<input name="real" inputmode="decimal" value="${e.real ?? ''}" placeholder="Previsto: ${fmt(r.toca ? ing.importe : 0)}"></label>
+      <label class="en-linea"><input type="checkbox" name="cobrado" ${r.cobrado ? 'checked' : ''} ${e.banco ? 'disabled' : ''}> Ya se ha cobrado (cuenta en Tesorería)</label>
+      ${e.banco ? '<p class="ayuda" style="margin:0">Cobrado según el extracto del banco.</p>' : ''}
       <div class="acciones">
         <button type="button" class="btn sec izq" data-accion="previsto">Volver a lo previsto</button>
         <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
@@ -1398,7 +1405,9 @@
         const n = leerImporte(d.real, false);
         if (n === undefined) return false;
         const v = S.anio.ingresosValores[id] = S.anio.ingresosValores[id] || {};
-        if (n === null) delete v[m]; else v[m] = { real: n };
+        const banco = e.banco ? { banco: true, movs: e.movs, antes: e.antes } : {};
+        if (n === null && !d.cobrado && !e.banco) delete v[m];
+        else v[m] = Object.assign({}, banco, n === null ? {} : { real: n }, d.cobrado || e.banco ? { cobrado: true } : {});
         guardar();
       }
     });

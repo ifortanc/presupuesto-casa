@@ -297,7 +297,9 @@
       }
     } else if (d.tipo === 'traspaso') {
       const t = anio.transferencias.find(e => e.id === d.id);
-      if (t && !movs.length && t.desdeBanco) anio.transferencias = anio.transferencias.filter(e => e.id !== t.id);
+      if (!t) return;
+      if (!movs.length && t.desdeBanco) anio.transferencias = anio.transferencias.filter(e => e.id !== t.id);
+      else if (movs.length) t.banco = true; else delete t.banco;
     } else if (d.tipo === 'cargo') {
       anio.cargosTarjeta = anio.cargosTarjeta || {};
       const fijos = anio.cargosTarjeta[d.id] = anio.cargosTarjeta[d.id] || {};

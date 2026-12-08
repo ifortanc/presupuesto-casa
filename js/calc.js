@@ -525,17 +525,23 @@
 
   /**
    * Todos los movimientos del año en orden de fecha, de todas las cuentas, con el saldo de su cuenta
-   * después de cada uno. simulacion: también lo previsto; si no (Tesorería), solo lo ya ocurrido.
+   * después de cada uno. simulacion: también lo previsto; si no (Tesorería), solo lo ya ocurrido (o también lo previsto con conPrevistos).
    * El mismo día van primero las entradas. Cada fila: { fecha, importe, nombre, partida, cuentaId, saldo, pagado, banco, ref }.
    */
   function diario(catalogo, anio, opciones = {}) {
-    const sim = !!opciones.simulacion, filas = [];
+    // conPrevistos (Tesorería): también lo previsto, con dos saldos: saldoReal (solo lo ocurrido) y saldoEstimado (todo).
+    const sim = !!opciones.simulacion, todo = sim || !!opciones.conPrevistos, filas = [];
     catalogo.cuentas.forEach(cu => {
-      let saldo = Number((anio.saldosIniciales || {})[cu.id]) || 0;
-      movimientosCuenta(catalogo, anio, cu.id, { simulacion: sim })
-        .filter(mv => sim || mv.pagado)
+      const ini = Number((anio.saldosIniciales || {})[cu.id]) || 0;
+      let real = ini, est = ini;
+      movimientosCuenta(catalogo, anio, cu.id, { simulacion: todo })
+        .filter(mv => todo || mv.pagado)
         .sort((x, y) => x.fecha.localeCompare(y.fecha) || (y.importe > 0) - (x.importe > 0))
-        .forEach((mv, n) => { saldo = r2(saldo + mv.importe); filas.push(Object.assign({ cuentaId: cu.id, saldo, n }, mv)); });
+        .forEach((mv, n) => {
+          est = r2(est + mv.importe);
+          if (mv.pagado) real = r2(real + mv.importe);
+          filas.push(Object.assign({ cuentaId: cu.id, saldo: sim ? est : real, saldoReal: real, saldoEstimado: est, n }, mv));
+        });
     });
     const orden = Object.fromEntries(catalogo.cuentas.map((c, i) => [c.id, i]));
     return filas.sort((x, y) => x.fecha.localeCompare(y.fecha) || (y.importe > 0) - (x.importe > 0) || orden[x.cuentaId] - orden[y.cuentaId] || x.n - y.n);

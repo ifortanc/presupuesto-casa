@@ -384,8 +384,6 @@
   let guardando = Promise.resolve();
   /** Vista Simulación de la pestaña Meses: se edita una copia y los cambios no tocan los datos reales. */
   const enSim = () => S.vista === 'simulacion' && S.tab === 'meses';
-  /** Vista Tesorería de la pestaña Meses: solo de consulta. */
-  const soloLectura = () => S.vista === 'tesoreria' && S.tab === 'meses';
   const simul = (tipo, id, m) => S.anio !== S.real && Calc.simulado(S.real, tipo, id, m);
 
   /** Pasa los cambios hechos en la copia simulada a anio.simulacion; el resto de campos (avisos…) sí son reales. */
@@ -427,7 +425,6 @@
     $('#btnBloquear').hidden = !Bloqueo.activo();
     if (!S.real) return; // se está mostrando una pantalla de OneDrive
     S.anio = enSim() ? Calc.aplicarSimulacion(S.real) : S.real;
-    document.body.classList.toggle('solo-lectura', soloLectura());
     document.body.classList.toggle('en-sim', enSim());
     if (S.mes < ini()) S.mes = ini();
     S.calc = calcularAnio(S.catalogo, S.anio, { simulacion: S.vista === 'simulacion' });
@@ -435,7 +432,7 @@
     sel.innerHTML = S.anios.map(a => `<option ${a === S.anio.anio ? 'selected' : ''}>${a}</option>`).join('');
     document.querySelectorAll('[data-vista]').forEach(b => b.classList.toggle('activo', b.dataset.vista === S.vista));
     document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('activo', b.dataset.tab === S.tab));
-    $('#fab').style.visibility = S.tab === 'meses' && !soloLectura() ? 'visible' : 'hidden';
+    $('#fab').style.visibility = S.tab === 'meses' ? 'visible' : 'hidden';
     const main = $('#main');
     const scroll = main.querySelector('.panel-inf');
     const pos = scroll ? [scroll.scrollLeft, scroll.scrollTop] : null;
@@ -949,14 +946,14 @@
         <tr class="cab2">${grupos.map(() => cs.map((c, i) => cabBanco(c).replace('class="num banco"', `class="num banco ${i === 0 ? 'ini-grupo' : ''}"`)).join('')).join('')}</tr></thead>
         <tbody>${html.join('') || `<tr><td colspan="${nCols}" class="vacio">No hay movimientos que cumplan los filtros.</td></tr>`}</tbody></table></div>
       <div class="leyenda"><span class="l-rojo">Descubierto (saldo negativo)</span>
-      <span>${sim ? 'Simulación: todos los movimientos, hechos y previstos, en orden de fecha (los previstos en cursiva), y el saldo de cada banco justo después. Pulsa uno para cambiarlo: queda solo en la simulación (marcado en morado).' : 'Tesorería: lo ocurrido (gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta del extracto) y lo previsto (en cursiva), en orden de fecha, con el saldo de cada banco justo después (lo ocurrido y lo previsto, en orden de fecha, para ver cómo evoluciona). El resumen de arriba es solo lo ocurrido. La fecha en verde es la real del banco. Solo de consulta: los cambios se hacen en Presupuesto.'} En negrita, el banco que mueve cada movimiento.</span></div>
+      <span>${sim ? 'Simulación: todos los movimientos, hechos y previstos, en orden de fecha (los previstos en cursiva), y el saldo de cada banco justo después. Pulsa uno para cambiarlo: queda solo en la simulación (marcado en morado).' : 'Tesorería: lo ocurrido (gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta del extracto) y lo previsto (en cursiva), en orden de fecha, con el saldo de cada banco justo después (lo ocurrido y lo previsto, en orden de fecha, para ver cómo evoluciona). El resumen de arriba es solo lo ocurrido. La fecha en verde es la real del banco. Pulsa un movimiento para cambiar su importe o su fecha (son cambios reales: también se ven en Presupuesto).'} En negrita, el banco que mueve cada movimiento.</span></div>
     </div>`;
   }
 
   function htmlEscritorio() {
     const pres = S.vista === 'presupuesto', sim = S.vista === 'simulacion';
     if (!pres) return htmlDiario();
-    const cab = `<tr><th class="col-concepto izq plegable" data-plegar="conceptos" title="Pulsa para plegar o desplegar">${flecha('conceptos')}Conceptos</th><th class="izq">Partida</th>${thDia('', true)}<th class="izq">Cuenta</th><th class="izq">Frec.</th><th>Importe</th>${MESES_CORTOS.map((m, i) => `<th class="${fuera(i) ? 'fuera' : ''}">${m}</th>`).join('')}<th>Total año</th></tr>`;
+    const cab = `<tr><th class="col-concepto izq plegable" data-plegar="conceptos" title="Pulsa para plegar o desplegar">${flecha('conceptos')}Conceptos</th><th class="izq">Partida</th>${thDia('')}<th class="izq">Cuenta</th><th class="izq">Frec.</th><th>Importe</th>${MESES_CORTOS.map((m, i) => `<th class="${fuera(i) ? 'fuera' : ''}">${m}</th>`).join('')}<th>Total año</th></tr>`;
     const filas = [];
     // Añade un grupo: cabecera con el subtotal de cada mes y, si está desplegado, sus filas.
     const grupo = (clave, etiqueta, serie, filasGrupo) => {
@@ -979,16 +976,13 @@
           serie[m - 1] += vale ? r.valor : 0;
           celdas.push(`<td class="num celda ${r.cobrado && r.valor ? 'pagado' : r.manual ? 'manual' : ''} ${simul('ingresosValores', ing.id, m) ? 'sim' : ''}" data-ingreso="${ing.id}" data-mes="${m}" title="${r.cobrado ? 'Cobrado' : 'Aún no cobrado'}">${vale ? fmtCelda(r.valor) : ''}</td>`);
         }
-        const fi = fechaIngreso(ing, mesDiaActual());
-        const vf = (ing.meses || []).includes(mesDiaActual()) || calcularIngreso(ing, S.anio, mesDiaActual()).valor;
-        return `<tr><td class="col-concepto">${esc(ing.nombre)}${simul('ingresos', ing.id) ? ETQ_SIM : ''}</td><td class="partida">Ingresos</td><td class="num fecha ${fi.real ? 'real' : ''}" title="${fi.real ? 'Fecha real (banco)' : 'Fecha prevista'}">${vf ? ddmm(fi.fecha) : ''}</td><td><span class="punto" style="background:${colorCuenta(ing.cuentaId)}"></span>${esc(nombreCuenta(ing.cuentaId))}</td><td></td><td class="num">${fmt(ing.importe)}</td>${celdas.join('')}<td class="num">${fmt(tot)}</td></tr>`;
+        return `<tr><td class="col-concepto">${esc(ing.nombre)}${simul('ingresos', ing.id) ? ETQ_SIM : ''}</td><td class="partida">Ingresos</td><td class="num fecha" title="Día de cobro">${ing.dia || ''}</td><td><span class="punto" style="background:${colorCuenta(ing.cuentaId)}"></span>${esc(nombreCuenta(ing.cuentaId))}</td><td></td><td class="num">${fmt(ing.importe)}</td>${celdas.join('')}<td class="num">${fmt(tot)}</td></tr>`;
       });
       grupo('g:__ingresos', 'Ingresos', serie, fs);
     }
 
     // Gastos por partida (o todos juntos, si se ordena por día)
-    const mD = mesDiaActual();
-    gruposVista(undefined, mD).forEach(([partida, lista, clave]) => {
+    gruposVista().forEach(([partida, lista, clave]) => {
       const serie = Array(12).fill(0);
       const fs = lista.map(c => {
         const res = S.calc.conceptos[c.id];
@@ -1003,7 +997,7 @@
           return `<td class="${claseCelda(c, r, v, i + 1)}" data-concepto="${c.id}" data-mes="${i + 1}" title="${esc(tituloCelda(c, r, i + 1))}">${r.pausa ? 'pausa' : fmtCelda(v)}</td>`;
         }).join('');
         const etiquetas = (simul('conceptos', c.id) || simul('huchasIniciales', c.id) ? ETQ_SIM : '') + (c.pendiente ? '<span class="etq pend">pendiente</span>' : '') + (conHucha(c) ? `<span class="etq" title="Hucha a final de año">🐷 ${fmt(res.huchaFinal)}</span>` : '');
-        return `<tr><td class="col-concepto"><a href="#" data-editar-concepto="${c.id}">${esc(c.nombre)}</a>${etiquetas}</td><td class="partida" title="${esc(c.partida || '')}">${esc(c.partida || '')}</td>${(fc => `<td class="num fecha ${fc.real ? 'real' : ''}" title="${fc.real ? 'Fecha real del pago (banco)' : 'Fecha prevista'}">${ddmm(fc.fecha)}</td>`)(fechaConcepto(c, mD))}<td><span class="punto" style="background:${colorCuenta(c.cuentaId)}"></span>${esc(nombreCuenta(c.cuentaId))}</td><td title="${esc(FRECUENCIAS[c.frecuencia].nombre)}">${c.frecuencia}${['T', 'C', 'S', 'A'].includes(c.frecuencia) ? ' · ' + MESES_CORTOS[(c.mesPago || 1) - 1] : ''}</td>${htmlImporteMensual(c)}${celdas}<td class="num">${fmt(tot)}</td></tr>`;
+        return `<tr><td class="col-concepto"><a href="#" data-editar-concepto="${c.id}">${esc(c.nombre)}</a>${etiquetas}</td><td class="partida" title="${esc(c.partida || '')}">${esc(c.partida || '')}</td><td class="num fecha" title="Día de cargo">${c.dia || ''}</td><td><span class="punto" style="background:${colorCuenta(c.cuentaId)}"></span>${esc(nombreCuenta(c.cuentaId))}</td><td title="${esc(FRECUENCIAS[c.frecuencia].nombre)}">${c.frecuencia}${['T', 'C', 'S', 'A'].includes(c.frecuencia) ? ' · ' + MESES_CORTOS[(c.mesPago || 1) - 1] : ''}</td>${htmlImporteMensual(c)}${celdas}<td class="num">${fmt(tot)}</td></tr>`;
       });
       grupo(clave, partida, serie, fs);
     });
@@ -1075,9 +1069,7 @@
     const ingresos = S.anio.ingresos.filter(g => pasaIngreso(g, m)).map(ing => {
       const r = calcularIngreso(ing, S.anio, m);
       if (!r.valor || (!pres && !sim && !r.cobrado)) return '';
-      const fi = fechaIngreso(ing, m);
-      const sub = [fi.fecha ? (fi.real ? 'cobrado el ' : '') + ddmm(fi.fecha) : '', nombreCuenta(ing.cuentaId)].filter(Boolean);
-      if (!fi.real) sub.push(r.cobrado ? 'cobrado' : 'aún no cobrado');
+      const sub = [ing.dia ? 'día ' + ing.dia : '', nombreCuenta(ing.cuentaId), r.cobrado ? 'cobrado' : 'aún no cobrado'].filter(Boolean);
       return `<div class="item" data-ingreso="${ing.id}" data-mes="${m}"><div class="nom">${esc(ing.nombre)}${simul('ingresos', ing.id) ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${r.cobrado ? 'pagado' : r.manual ? 'manual' : ''} ${simul('ingresosValores', ing.id, m) ? 'sim' : ''}">${fmt(r.valor)} €</div></div>`;
     }).join('');
 
@@ -1088,8 +1080,7 @@
         if (!pres && !v) return '';
         const sub = [nombreCuenta(c.cuentaId)];
         if (ordenDia) sub.unshift(c.partida || 'Sin partida'); // agrupado por día: la partida no sale en la cabecera
-        const fc = fechaConcepto(c, m);
-        if (fc.fecha) sub.unshift((fc.real ? 'pagado el ' : '') + ddmm(fc.fecha));
+        if (c.dia) sub.unshift('día ' + c.dia);
         if (r.pausa) sub.push('en pausa');
         else if (conHucha(c) && !r.esPago) sub.push(`aparta para ${MESES_CORTOS[((c.mesPago || 1) - 1)]} · hucha ${fmt(r.hucha)} €`);
         else if (conHucha(c) && r.esPago && c.frecuencia !== 'MH') sub.push(`mes de pago · cubierto con la hucha ${fmt(r.cubierto)} €`);
@@ -1605,9 +1596,25 @@
     const e = Object.assign({}, v[m] || {}, cambios);
     if (e.real === null || e.real === undefined || e.real === '') delete e.real;
     if (!e.pausa) delete e.pausa;
+    if (!e.fecha) delete e.fecha;
     if (!e.pagado || e.real === undefined) delete e.pagado;
     if (Object.keys(e).length) v[m] = e; else delete v[m];
     if (!Object.keys(v).length) delete S.anio.valores[conceptoId];
+  }
+
+  /** Campo «Fecha» de un mes, para Tesorería y Simulación (en Presupuesto solo cuenta el día de cargo). */
+  function campoFechaMes(m, actual, porDefecto, bloqueada) {
+    if (S.vista === 'presupuesto') return '';
+    const a = S.anio.anio, mm = String(m).padStart(2, '0');
+    return `<label>Fecha de este mes<input type="date" name="fecha" value="${actual || porDefecto}" min="${a}-${mm}-01" max="${Calc.fechaDia(a, m, 31)}" ${bloqueada ? 'disabled' : ''}></label>
+      <p class="ayuda" style="margin:0">${bloqueada ? 'Fecha real del extracto del banco: no se cambia aquí.' : `Solo para este mes; si no la cambias, se usa el día de cargo (${ddmm(porDefecto)}).`}</p>`;
+  }
+  /** Lee la fecha del diálogo: null si no hay campo, si está vacía o si es la de por defecto. undefined si no es válida. */
+  function leerFechaMes(d, m, porDefecto) {
+    if (S.vista === 'presupuesto' || d.fecha === undefined) return null;
+    if (!d.fecha || d.fecha === porDefecto) return null;
+    if (Number(d.fecha.slice(5, 7)) !== m || d.fecha.slice(0, 4) !== String(S.anio.anio)) { alert(`La fecha tiene que ser de ${MESES[m - 1].toLowerCase()} de ${S.anio.anio}.`); return undefined; }
+    return d.fecha;
   }
 
   function dlgCelda(id, m) {
@@ -1618,6 +1625,7 @@
     let etiqueta = 'Importe real o seguro de este mes', previsto = Number(c.importe) || 0, info = '';
     // Los meses en que solo se aparta dinero a la hucha no son un pago: no se pueden marcar como pagados.
     const conPago = !conHucha(c) || r.esPago;
+    const fDef = Calc.fechaDia(S.anio.anio, m, c.dia);
     if (conHucha(c)) {
       if (r.esPago) {
         if (c.frecuencia === 'MH') {
@@ -1642,6 +1650,7 @@
       <h2>${esc(c.nombre)} · ${MESES[m - 1]}</h2>
       ${info ? `<div class="info">${info}</div>` : ''}
       <label>${etiqueta}<input name="real" inputmode="decimal" autocomplete="off" value="${e.real ?? ''}" placeholder="Previsto: ${fmt(previsto)}"></label>
+      ${conPago ? campoFechaMes(m, e.fecha, fDef, e.banco && !r.pendiente) : ''}
       ${conPago ? selEstado(!!e.pagado) : ''}
       <label class="check"><input type="checkbox" name="pausa" ${e.pausa ? 'checked' : ''}> En pausa este mes (no se paga ni se aparta nada)</label>
       <div class="acciones">
@@ -1649,11 +1658,13 @@
         <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
         <button type="button" class="btn" data-accion="guardar">Guardar</button>
       </div>`, {
-      previsto: () => { setValor(id, m, { real: null, pausa: false, pagado: false }); guardar(); },
+      previsto: () => { setValor(id, m, { real: null, pausa: false, pagado: false, fecha: null }); guardar(); },
       guardar: d => {
         const n = leerImporte(d.real, false);
         if (n === undefined) return false;
-        setValor(id, m, { real: n, pausa: d.pausa, pagado: conPago && d.estado === 'pagado' });
+        const fecha = conPago ? leerFechaMes(d, m, fDef) : null;
+        if (fecha === undefined) return false;
+        setValor(id, m, Object.assign({ real: n, pausa: d.pausa, pagado: conPago && d.estado === 'pagado' }, S.vista === 'presupuesto' || (e.banco && !r.pendiente) ? {} : { fecha }));
         guardar();
       }
     });
@@ -1664,9 +1675,11 @@
     const ing = S.anio.ingresos.find(x => x.id === id);
     const r = calcularIngreso(ing, S.anio, m);
     const e = ((S.anio.ingresosValores[id] || {})[m]) || {};
+    const fDef = Calc.fechaDia(S.anio.anio, m, ing.dia);
     abrirDialogo(`
       <h2>${esc(ing.nombre)} · ${MESES[m - 1]}</h2>
       <label>Importe real cobrado<input name="real" inputmode="decimal" value="${e.real ?? ''}" placeholder="Previsto: ${fmt(r.toca ? ing.importe : 0)}"></label>
+      ${campoFechaMes(m, e.fecha, fDef, e.banco)}
       <label class="en-linea"><input type="checkbox" name="cobrado" ${r.cobrado ? 'checked' : ''} ${e.banco ? 'disabled' : ''}> Ya se ha cobrado (cuenta en Tesorería)</label>
       ${e.banco ? '<p class="ayuda" style="margin:0">Cobrado según el extracto del banco.</p>' : ''}
       <div class="acciones">
@@ -1678,10 +1691,12 @@
       guardar: d => {
         const n = leerImporte(d.real, false);
         if (n === undefined) return false;
+        const fecha = e.banco ? null : S.vista === 'presupuesto' ? (e.fecha || null) : leerFechaMes(d, m, fDef);
+        if (fecha === undefined) return false;
         const v = S.anio.ingresosValores[id] = S.anio.ingresosValores[id] || {};
         const banco = e.banco ? { banco: true, movs: e.movs, antes: e.antes } : {};
-        if (n === null && !d.cobrado && !e.banco) delete v[m];
-        else v[m] = Object.assign({}, banco, n === null ? {} : { real: n }, d.cobrado || e.banco ? { cobrado: true } : {});
+        if (n === null && !d.cobrado && !e.banco && !fecha) delete v[m];
+        else v[m] = Object.assign({}, banco, n === null ? {} : { real: n }, d.cobrado || e.banco ? { cobrado: true } : {}, fecha ? { fecha } : {});
         guardar();
       }
     });
@@ -1991,10 +2006,6 @@
       if ((el = q('[data-od]'))) return accionOneDrive(el.dataset.od);
       if ((el = q('[data-pin]'))) return dlgPin(el.dataset.pin);
       if (q('[data-ordenar-dia]') && !t.closest('select')) return alternarOrden();
-      if (soloLectura() && q('[data-editar-traspaso], [data-editar-concepto], [data-editar-extra], [data-concepto][data-mes], [data-ingreso][data-mes], [data-editar-ingreso]')) {
-        e.preventDefault();
-        return mensaje('Tesorería es solo de consulta: los cambios se hacen en Presupuesto (o en Simulación, para probar sin tocar nada).');
-      }
       if (q('[data-quitar-simulacion]')) {
         if (!confirm('¿Quitar todos los cambios de la simulación y volver a los datos reales?')) return;
         Calc.quitarSimulacion(S.real);

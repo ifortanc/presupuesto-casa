@@ -319,6 +319,12 @@
   }
 
   /** Fecha AAAA-MM-DD del día d del mes m (si el mes es más corto, el último día). */
+  /** Fecha puesta a mano para un mes concreto (en Tesorería), si la hay. */
+  function fechaMes(mapa, id, m) {
+    const e = ((mapa || {})[id] || {})[m];
+    return e && /^\d{4}-\d{2}-\d{2}$/.test(e.fecha || '') ? e.fecha : null;
+  }
+
   function fechaDia(a, m, d) {
     const ultimo = new Date(a, m, 0).getDate();
     const dia = Math.min(Math.max(Number(d) || 1, 1), ultimo);
@@ -397,9 +403,10 @@
         pagos.forEach(p => { if (p.cuentaId === cuentaId) mov.push({ fecha: p.fecha, importe: -p.importe, pagado: true, banco: true, nombre: c.nombre, partida, ref }); });
         if (c.cuentaId !== cuentaId) return;
         const resto = r2(r.salida - pagos.reduce((t, p) => t + p.importe, 0));
-        if (resto) mov.push({ fecha: fechaDia(a, i + 1, c.dia), importe: -resto, pagado: r.pagado, nombre: c.nombre, partida, ref });
+        const fPrev = fechaMes(anio.valores, c.id, i + 1) || fechaDia(a, i + 1, c.dia);
+        if (resto) mov.push({ fecha: fPrev, importe: -resto, pagado: r.pagado, nombre: c.nombre, partida, ref });
         if (r.pendiente) {
-          const ultima = pagos.reduce((f, p) => p.fecha > f ? p.fecha : f, fechaDia(a, i + 1, c.dia));
+          const ultima = pagos.reduce((f, p) => p.fecha > f ? p.fecha : f, fPrev);
           mov.push({ fecha: ultima, importe: -r.pendiente, pagado: false, nombre: c.nombre + ' (falta)', partida, ref });
         }
       });
@@ -414,7 +421,7 @@
         // Si se ha cobrado según el extracto, con la fecha real del banco.
         const e = ((anio.ingresosValores || {})[g.id] || {})[m] || {};
         const fb = (e.movs || []).map(id => ((anio.movimientosBanco || []).find(x => x.id === id) || {}).fecha).filter(Boolean).sort()[0];
-        mov.push({ fecha: fb || fechaDia(a, m, g.dia), importe: ri.valor, pagado: ri.cobrado, banco: !!fb, nombre: g.nombre, partida: 'Ingresos', ref: { tipo: 'ingreso', id: g.id, mes: m } });
+        mov.push({ fecha: fb || fechaMes(anio.ingresosValores, g.id, m) || fechaDia(a, m, g.dia), importe: ri.valor, pagado: ri.cobrado, banco: !!fb, nombre: g.nombre, partida: 'Ingresos', ref: { tipo: 'ingreso', id: g.id, mes: m } });
       }
     });
     traspasosDelAnio(anio).forEach(t => {
@@ -644,7 +651,7 @@
   global.Calc = {
     MESES, MESES_CORTOS, FRECUENCIAS, r2, usaHucha, importeMensual, esMesPago, mesesHastaPago,
     calcularConcepto, calcularIngreso, calcularAnio, crearAnioSiguiente, fechaExtra, mesExtra, extrasDelAnio,
-    traspasosDelAnio, movimientosCuenta, diario, saldoEnFecha, mesInicio, crearAnioAnterior,
+    traspasosDelAnio, movimientosCuenta, diario, fechaDia, fechaMes, saldoEnFecha, mesInicio, crearAnioAnterior,
     finDeMes, traspasoHecho, esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio, arrastre, diferenciasArrastre,
     aplicarSimulacion, diferenciasSimulacion, CAMPOS_SIM: SIM_CELDAS.concat(SIM_LISTAS, SIM_MAPAS, ["simulacion"]), simulado, quitarSimulacion, cambiosSimulacion
   };

@@ -335,8 +335,9 @@
       if (cu.id !== cuentaId && cu.pagaDesde !== cuentaId) return;
       cargosTarjeta(catalogo, anio, cu.id, !!opciones.simulacion).forEach(l => {
         const nombre = 'Cargo ' + cu.nombre;
-        if (l.destino === cuentaId) mov.push({ fecha: l.fecha, importe: l.importe, pagado: l.realizado, nombre, cargoTarjeta: cu.id });
-        if (l.origen === cuentaId) mov.push({ fecha: l.fecha, importe: -l.importe, pagado: l.realizado, nombre, cargoTarjeta: cu.id });
+        const datos = { pagado: l.realizado, banco: l.realizado, nombre, partida: 'Cargo de tarjeta', cargoTarjeta: cu.id, ref: { tipo: 'cargo', id: cu.id, mes: l.mes } };
+        if (l.destino === cuentaId) mov.push(Object.assign({ fecha: l.fecha, importe: l.importe }, datos));
+        if (l.origen === cuentaId) mov.push(Object.assign({ fecha: l.fecha, importe: -l.importe }, datos));
       });
     });
     return mov.sort((x, y) => x.fecha.localeCompare(y.fecha));
@@ -392,28 +393,34 @@
     (anio.conceptos || []).forEach(c => {
       calcularConcepto(c, anio).meses.forEach((r, i) => {
         const pagos = r.pagos || [];
-        pagos.forEach(p => { if (p.cuentaId === cuentaId) mov.push({ fecha: p.fecha, importe: -p.importe, pagado: true, nombre: c.nombre }); });
+        const ref = { tipo: 'concepto', id: c.id, mes: i + 1 }, partida = c.partida || '';
+        pagos.forEach(p => { if (p.cuentaId === cuentaId) mov.push({ fecha: p.fecha, importe: -p.importe, pagado: true, banco: true, nombre: c.nombre, partida, ref }); });
         if (c.cuentaId !== cuentaId) return;
         const resto = r2(r.salida - pagos.reduce((t, p) => t + p.importe, 0));
-        if (resto) mov.push({ fecha: fechaDia(a, i + 1, c.dia), importe: -resto, pagado: r.pagado, nombre: c.nombre });
+        if (resto) mov.push({ fecha: fechaDia(a, i + 1, c.dia), importe: -resto, pagado: r.pagado, nombre: c.nombre, partida, ref });
         if (r.pendiente) {
           const ultima = pagos.reduce((f, p) => p.fecha > f ? p.fecha : f, fechaDia(a, i + 1, c.dia));
-          mov.push({ fecha: ultima, importe: -r.pendiente, pagado: false, nombre: c.nombre + ' (falta)' });
+          mov.push({ fecha: ultima, importe: -r.pendiente, pagado: false, nombre: c.nombre + ' (falta)', partida, ref });
         }
       });
     });
     extrasDelAnio(anio).filter(x => x.cuentaId === cuentaId).forEach(x => {
-      mov.push({ fecha: fechaExtra(x, anio), importe: -(Number(x.importe) || 0), pagado: !!x.pagado, nombre: x.nombre });
+      mov.push({ fecha: fechaExtra(x, anio), importe: -(Number(x.importe) || 0), pagado: !!x.pagado, banco: !!x.banco, nombre: x.nombre, partida: x.partida || 'Extras', ref: { tipo: 'extra', id: x.id } });
     });
     (anio.ingresos || []).filter(g => g.cuentaId === cuentaId).forEach(g => {
       for (let m = 1; m <= 12; m++) {
         const ri = calcularIngreso(g, anio, m);
-        if (ri.valor) mov.push({ fecha: fechaDia(a, m, g.dia), importe: ri.valor, pagado: ri.cobrado, nombre: g.nombre });
+        if (!ri.valor) continue;
+        // Si se ha cobrado según el extracto, con la fecha real del banco.
+        const e = ((anio.ingresosValores || {})[g.id] || {})[m] || {};
+        const fb = (e.movs || []).map(id => ((anio.movimientosBanco || []).find(x => x.id === id) || {}).fecha).filter(Boolean).sort()[0];
+        mov.push({ fecha: fb || fechaDia(a, m, g.dia), importe: ri.valor, pagado: ri.cobrado, banco: !!fb, nombre: g.nombre, partida: 'Ingresos', ref: { tipo: 'ingreso', id: g.id, mes: m } });
       }
     });
     traspasosDelAnio(anio).forEach(t => {
-      if (t.origen === cuentaId) mov.push({ fecha: t.fecha, importe: -(Number(t.importe) || 0), pagado: traspasoHecho(t), nombre: 'Traspaso', traspaso: t.id });
-      if (t.destino === cuentaId) mov.push({ fecha: t.fecha, importe: Number(t.importe) || 0, pagado: traspasoHecho(t), nombre: 'Traspaso', traspaso: t.id });
+      const datos = { pagado: traspasoHecho(t), banco: !!t.banco, nombre: 'Traspaso', nota: t.nota || '', partida: 'Traspaso', traspaso: t.id, ref: { tipo: 'traspaso', id: t.id }, origen: t.origen, destino: t.destino };
+      if (t.origen === cuentaId) mov.push(Object.assign({ fecha: t.fecha, importe: -(Number(t.importe) || 0) }, datos));
+      if (t.destino === cuentaId) mov.push(Object.assign({ fecha: t.fecha, importe: Number(t.importe) || 0 }, datos));
     });
     return mov;
   }
@@ -516,6 +523,24 @@
     };
   }
 
+  /**
+   * Todos los movimientos del año en orden de fecha, de todas las cuentas, con el saldo de su cuenta
+   * después de cada uno. simulacion: también lo previsto; si no (Tesorería), solo lo ya ocurrido.
+   * El mismo día van primero las entradas. Cada fila: { fecha, importe, nombre, partida, cuentaId, saldo, pagado, banco, ref }.
+   */
+  function diario(catalogo, anio, opciones = {}) {
+    const sim = !!opciones.simulacion, filas = [];
+    catalogo.cuentas.forEach(cu => {
+      let saldo = Number((anio.saldosIniciales || {})[cu.id]) || 0;
+      movimientosCuenta(catalogo, anio, cu.id, { simulacion: sim })
+        .filter(mv => sim || mv.pagado)
+        .sort((x, y) => x.fecha.localeCompare(y.fecha) || (y.importe > 0) - (x.importe > 0))
+        .forEach((mv, n) => { saldo = r2(saldo + mv.importe); filas.push(Object.assign({ cuentaId: cu.id, saldo, n }, mv)); });
+    });
+    const orden = Object.fromEntries(catalogo.cuentas.map((c, i) => [c.id, i]));
+    return filas.sort((x, y) => x.fecha.localeCompare(y.fecha) || (y.importe > 0) - (x.importe > 0) || orden[x.cuentaId] - orden[y.cuentaId] || x.n - y.n);
+  }
+
   // ---------- Capa de simulación ----------
   // Lo que se cambia en la vista Simulación no toca los datos reales (Presupuesto/Tesorería): se guarda
   // aparte, en anio.simulacion, como diferencias sobre los datos reales.
@@ -613,7 +638,7 @@
   global.Calc = {
     MESES, MESES_CORTOS, FRECUENCIAS, r2, usaHucha, importeMensual, esMesPago, mesesHastaPago,
     calcularConcepto, calcularIngreso, calcularAnio, crearAnioSiguiente, fechaExtra, mesExtra, extrasDelAnio,
-    traspasosDelAnio, movimientosCuenta, saldoEnFecha, mesInicio, crearAnioAnterior,
+    traspasosDelAnio, movimientosCuenta, diario, saldoEnFecha, mesInicio, crearAnioAnterior,
     finDeMes, traspasoHecho, esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio, arrastre, diferenciasArrastre,
     aplicarSimulacion, diferenciasSimulacion, CAMPOS_SIM: SIM_CELDAS.concat(SIM_LISTAS, SIM_MAPAS, ["simulacion"]), simulado, quitarSimulacion, cambiosSimulacion
   };

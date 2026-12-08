@@ -446,13 +446,21 @@
     quitarMesesFuera(main);
     const inf = main.querySelector('.panel-inf');
     const sup = main.querySelector('.panel-sup');
-    if (inf && sup) {
+    if (inf && sup && inf.querySelector('.lista-diario')) {
+      if (pos && !S.irAlInicio && S.vistaPrevia === S.vista) inf.scrollTop = pos[1];
+      else {
+        const fila = inf.querySelector(`[data-mes-diario="${new Date().getMonth() + 1}"]`);
+        if (fila && String(new Date().getFullYear()) === String(S.anio.anio)) inf.scrollTop = fila.offsetTop - (inf.querySelector('thead') || {}).offsetHeight || 0;
+      }
+      S.irAlInicio = false;
+    } else if (inf && sup) {
       // El panel de arriba se desplaza en horizontal a la vez que el de abajo.
       inf.addEventListener('scroll', () => { sup.scrollLeft = inf.scrollLeft; }, { passive: true });
       if (pos && !S.irAlInicio) { inf.scrollLeft = pos[0]; inf.scrollTop = pos[1]; }
       S.irAlInicio = false;
       sup.scrollLeft = inf.scrollLeft;
     }
+    S.vistaPrevia = S.vista;
     actualizarTraspaso();
   }
 
@@ -798,8 +806,75 @@
     return `<td class="num" title="${esc(titulo)}">${fmt(Calc.importeMensual(c))}</td>`;
   }
 
+  /** Movimientos del diario (Tesorería y Simulación) que pasan los filtros. */
+  function filasDiario() {
+    const sim = S.vista === 'simulacion';
+    const conc = Object.fromEntries(S.anio.conceptos.map(c => [c.id, c]));
+    const ext = Object.fromEntries(S.anio.extras.map(x => [x.id, x]));
+    const ing = Object.fromEntries(S.anio.ingresos.map(g => [g.id, g]));
+    return Calc.diario(S.catalogo, S.anio, { simulacion: sim }).filter(mv => {
+      if (!pasaCuenta(mv.cuentaId)) return false;
+      const r = mv.ref || {};
+      if (r.tipo === 'concepto') return !conc[r.id] || pasaConcepto(conc[r.id], r.mes);
+      if (r.tipo === 'extra') return !ext[r.id] || pasaExtra(ext[r.id]);
+      if (r.tipo === 'ingreso') return !ing[r.id] || pasaIngreso(ing[r.id]);
+      return !F.frec && !F.importe;
+    });
+  }
+  /** Atributos para abrir el diálogo del dato de un movimiento, y si está cambiado en la simulación. */
+  function refDiario(mv) {
+    const r = mv.ref || {};
+    if (r.tipo === 'concepto') return [`data-concepto="${r.id}" data-mes="${r.mes}"`, simul('valores', r.id, r.mes) || simul('conceptos', r.id)];
+    if (r.tipo === 'ingreso') return [`data-ingreso="${r.id}" data-mes="${r.mes}"`, simul('ingresosValores', r.id, r.mes) || simul('ingresos', r.id)];
+    if (r.tipo === 'extra') return [`data-editar-extra="${r.id}"`, simul('extras', r.id)];
+    if (r.tipo === 'traspaso') return [`data-editar-traspaso="${r.id}"`, simul('transferencias', r.id)];
+    return ['', false];
+  }
+  const cuentaDiario = mv => mv.ref && mv.ref.tipo === 'traspaso'
+    ? `${esc(nombreCuenta(mv.origen))} → ${esc(nombreCuenta(mv.destino))}`
+    : `<span class="punto" style="background:${colorCuenta(mv.cuentaId)}"></span>${esc(nombreCuenta(mv.cuentaId))}`;
+  const nombreDiario = mv => mv.ref && mv.ref.tipo === 'traspaso' ? (mv.nota || 'Traspaso') : mv.nombre;
+  const saldoNeg = mv => mv.saldo < 0 && !Calc.esTarjeta(cuenta(mv.cuentaId)); // en una tarjeta, el saldo negativo es lo que se debe
+
+  /** Tesorería y Simulación: todos los movimientos en orden de fecha, con el saldo de la cuenta después de cada uno. */
+  function htmlDiario() {
+    const sim = S.vista === 'simulacion';
+    const filas = filasDiario();
+    const html = [];
+    let mesAct = 0;
+    filas.forEach((mv, k) => {
+      const m = Number(mv.fecha.slice(5, 7));
+      if (m !== mesAct) {
+        mesAct = m;
+        const delMes = filas.filter(x => Number(x.fecha.slice(5, 7)) === m);
+        const ent = Calc.r2(delMes.filter(x => x.importe > 0).reduce((t, x) => t + x.importe, 0));
+        const sal = Calc.r2(delMes.filter(x => x.importe < 0).reduce((t, x) => t - x.importe, 0));
+        html.push(`<tr class="grupo mes-diario" data-mes-diario="${m}"><td colspan="6">${MESES[m - 1]} ${S.anio.anio}<span class="tot-mes">Entradas ${fmt(ent)} € · Salidas ${fmt(sal)} €</span></td></tr>`);
+      }
+      const [attrs, esSim] = refDiario(mv);
+      const prev = sim && !mv.pagado ? '<span class="etq">previsto</span>' : '';
+      html.push(`<tr class="${attrs ? 'clic' : ''} ${esSim ? 'sim' : ''} ${mv.pagado ? '' : 'previsto'}" data-cuenta="${mv.cuentaId}" ${attrs}>
+        <td class="num fecha ${mv.banco ? 'real' : ''}" title="${mv.banco ? 'Fecha real (banco)' : mv.pagado ? 'Hecho' : 'Fecha prevista'}">${ddmm(mv.fecha)}</td>
+        <td class="col-concepto">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}${prev}</td>
+        <td class="partida">${esc(mv.partida || '')}</td>
+        <td>${cuentaDiario(mv)}</td>
+        <td class="num ${mv.importe > 0 ? 'entrada' : ''}">${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)}</td>
+        <td class="num saldo ${saldoNeg(mv) ? 'rojo' : ''}" title="Saldo de ${esc(nombreCuenta(mv.cuentaId))} después de este movimiento">${fmt(mv.saldo)}</td></tr>`);
+    });
+    return `<div class="escritorio diario">
+      <div class="panel-sup"><table class="anual">${COLS}${htmlResumenBancos()}</table></div>
+      ${htmlFiltros()}
+      <div class="panel-inf"><table class="lista-diario"><colgroup><col style="width:80px"><col><col style="width:170px"><col style="width:200px"><col style="width:120px"><col style="width:130px"></colgroup>
+        <thead><tr><th class="num">Fecha</th><th class="izq">Concepto</th><th class="izq">Partida</th><th class="izq">Cuenta</th><th class="num">Importe</th><th class="num">Saldo de la cuenta</th></tr></thead>
+        <tbody>${html.join('') || '<tr><td colspan="6" class="vacio">No hay movimientos que cumplan los filtros.</td></tr>'}</tbody></table></div>
+      <div class="leyenda"><span class="l-rojo">Saldo negativo</span>
+      <span>${sim ? 'Simulación: todos los movimientos, hechos y previstos, en orden de fecha (los previstos en cursiva). Pulsa uno para cambiarlo: queda solo en la simulación (marcado en morado).' : 'Tesorería: solo lo que ya ha ocurrido (gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta del extracto), en orden de fecha. La fecha en verde es la real del banco. Solo de consulta: los cambios se hacen en Presupuesto.'} La última columna es el saldo de esa cuenta después de cada movimiento.</span></div>
+    </div>`;
+  }
+
   function htmlEscritorio() {
     const pres = S.vista === 'presupuesto', sim = S.vista === 'simulacion';
+    if (!pres) return htmlDiario();
     const cab = `<tr><th class="col-concepto izq plegable" data-plegar="conceptos" title="Pulsa para plegar o desplegar">${flecha('conceptos')}Conceptos</th><th class="izq">Partida</th>${thDia('', true)}<th class="izq">Cuenta</th><th class="izq">Frec.</th><th>Importe</th>${MESES_CORTOS.map((m, i) => `<th class="${fuera(i) ? 'fuera' : ''}">${m}</th>`).join('')}<th>Total año</th></tr>`;
     const filas = [];
     // Añade un grupo: cabecera con el subtotal de cada mes y, si está desplegado, sus filas.
@@ -945,6 +1020,21 @@
 
     const extras = extrasAnio().filter(x => mesX(x) === m && pasaExtra(x) && (pres || sim || x.pagado)).map(x =>
       `<div class="item" data-editar-extra="${x.id}"><div class="nom">${esc(x.nombre)}${simul('extras', x.id) ? ETQ_SIM : ''}<div class="sub">${fmtFecha(fechaX(x))} · ${esc(nombreCuenta(x.cuentaId))}${x.real ? '' : ' · previsto'}</div></div><div class="imp ${x.pagado ? 'pagado' : x.real ? 'manual' : ''}">${fmt(x.importe)} €</div></div>`).join('');
+
+    if (!pres) {
+      const movs = filasDiario().filter(mv => Number(mv.fecha.slice(5, 7)) === m).map(mv => {
+        const [attrs, esSim] = refDiario(mv);
+        const sub = [ddmm(mv.fecha) + (mv.banco ? ' (banco)' : ''), mv.ref && mv.ref.tipo === 'traspaso' ? nombreCuenta(mv.origen) + ' → ' + nombreCuenta(mv.destino) : nombreCuenta(mv.cuentaId)];
+        if (sim && !mv.pagado) sub.push('previsto');
+        return `<div class="item ${mv.pagado ? '' : 'previsto'}" ${attrs}><div class="nom">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${esSim ? 'sim' : ''}"><span class="${mv.importe > 0 ? 'entrada' : ''}">${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)} €</span><div class="saldo-mov ${saldoNeg(mv) ? 'neg' : ''}">${esc(nombreCuenta(mv.cuentaId))}: ${fmt(mv.saldo)} €</div></div></div>`;
+      }).join('');
+      return `<div class="movil">
+      <div class="mes-nav"><button type="button" data-mes-nav="-1" aria-label="Mes anterior">‹</button><h2>${MESES[i]} ${S.anio.anio}</h2><button type="button" data-mes-nav="1" aria-label="Mes siguiente">›</button></div>
+      <div class="tarjetas">${tarjetas}</div>
+      ${htmlFiltros(m)}
+      <div class="lista-grupo"><h4>Movimientos por fecha</h4>${movs || '<p class="ayuda" style="padding:8px">No hay movimientos este mes.</p>'}</div>
+    </div>`;
+    }
 
     return `<div class="movil">
       <div class="mes-nav"><button type="button" data-mes-nav="-1" aria-label="Mes anterior">‹</button><h2>${MESES[i]} ${S.anio.anio}</h2><button type="button" data-mes-nav="1" aria-label="Mes siguiente">›</button></div>

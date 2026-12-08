@@ -44,6 +44,11 @@ main { padding: 16px; max-width: 1800px; margin: 0 auto; }
 .avisos { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .aviso { background: var(--aviso-fondo); color: #78350f; border-radius: 8px; padding: 8px 12px; font-size: .9rem; }
 .aviso.rojo { background: var(--rojo-fondo); color: #7f1d1d; }
+.aviso { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.aviso .aviso-texto { flex: 1 1 320px; }
+.aviso .aviso-botones { display: flex; flex-wrap: wrap; gap: 6px; }
+.aviso .btn { padding: 4px 10px; font-size: .82rem; }
+.aviso.azul { background: #dbeafe; color: #1e3a8a; }
 
 /* ---------- Traspasos ---------- */
 .form-traspaso { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }

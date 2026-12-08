@@ -418,25 +418,55 @@
     };
   }
 
-  /** Prepara el año siguiente a partir de uno ya calculado. */
-  function crearAnioSiguiente(catalogo, anio) {
-    const calc = calcularAnio(catalogo, anio);
-    const copia = JSON.parse(JSON.stringify(anio));
-    const huchas = {};
-    (anio.conceptos || []).forEach(c => {
-      if (usaHucha(c)) huchas[c.id] = calc.conceptos[c.id].huchaFinal;
-    });
-    const saldos = {};
-    const cargos = {};
+  /**
+   * Lo que un año deja al siguiente a 31 de diciembre: saldo de cada cuenta, lo que cada tarjeta cargará
+   * el primer día de cargo y el dinero de cada hucha. simulacion: con todos los pagos previstos
+   * (estimado); si no, solo con los pagados (como en Tesorería). Un año sin huchas no deja huchas.
+   */
+  function arrastre(catalogo, anio, simulacion) {
+    const fecha = anio.anio + '-12-31';
+    const saldos = {}, cargos = {}, huchas = {};
     catalogo.cuentas.forEach(cu => {
-      saldos[cu.id] = calc.porCuenta[cu.id].saldo[11];
-      if (esTarjeta(cu)) cargos[cu.id] = deudaTarjetaFinAnio(catalogo, anio, cu.id, false).cargo;
+      const s = saldoEnFecha(catalogo, anio, cu.id, fecha);
+      saldos[cu.id] = simulacion ? s.estimado : s.real;
+      if (esTarjeta(cu)) cargos[cu.id] = deudaTarjetaFinAnio(catalogo, anio, cu.id, simulacion).cargo;
     });
+    if (!anio.sinHuchas) (anio.conceptos || []).forEach(c => { if (usaHucha(c)) huchas[c.id] = calcularConcepto(c, anio).huchaFinal; });
+    return { saldos, cargos, huchas };
+  }
+
+  /**
+   * Diferencias entre lo que el año anterior deja a 31 de diciembre y lo que el año siguiente tiene como punto de partida.
+   * Devuelve [{ clave, tipo: 'saldo'|'cargo'|'hucha', id, ahora, debe }].
+   */
+  function diferenciasArrastre(catalogo, anterior, anio, simulacion) {
+    const ar = arrastre(catalogo, anterior, simulacion), d = [];
+    const num = v => Number(v) || 0;
+    const mira = (tipo, id, ahora, debe) => { if (Math.abs(num(ahora) - num(debe)) >= 0.005) d.push({ clave: tipo + ':' + id, tipo, id, ahora: r2(num(ahora)), debe: r2(num(debe)) }); };
+    catalogo.cuentas.forEach(cu => {
+      mira('saldo', cu.id, (anio.saldosIniciales || {})[cu.id], ar.saldos[cu.id]);
+      if (esTarjeta(cu)) {
+        const ci = (anio.cargosIniciales || {})[cu.id];
+        // Sin cargo inicial escrito se carga toda la deuda inicial.
+        mira('cargo', cu.id, ci !== undefined && ci !== null && ci !== '' ? ci : Math.max(0, -num((anio.saldosIniciales || {})[cu.id])), ar.cargos[cu.id]);
+      }
+    });
+    if (!anterior.sinHuchas && !anio.sinHuchas) {
+      (anio.conceptos || []).forEach(c => { if (usaHucha(c) && c.id in ar.huchas) mira('hucha', c.id, (anio.huchasIniciales || {})[c.id], ar.huchas[c.id]); });
+    }
+    return d;
+  }
+
+  /** Prepara el año siguiente a partir de uno ya calculado (saldos con lo pagado). */
+  function crearAnioSiguiente(catalogo, anio) {
+    const copia = JSON.parse(JSON.stringify(anio));
+    const ar = arrastre(catalogo, anio, false);
     return {
       anio: anio.anio + 1,
-      saldosIniciales: saldos,
-      cargosIniciales: cargos,
-      huchasIniciales: huchas,
+      saldosIniciales: ar.saldos,
+      cargosIniciales: ar.cargos,
+      huchasIniciales: ar.huchas,
+      arrastre: { modo: 'real' },
       conceptos: copia.conceptos,
       ingresos: copia.ingresos,
       valores: {},
@@ -450,6 +480,6 @@
     MESES, MESES_CORTOS, FRECUENCIAS, r2, usaHucha, importeMensual, esMesPago, mesesHastaPago,
     calcularConcepto, calcularIngreso, calcularAnio, crearAnioSiguiente, fechaExtra, mesExtra, extrasDelAnio,
     traspasosDelAnio, movimientosCuenta, saldoEnFecha, mesInicio, crearAnioAnterior,
-    esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio
+    esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio, arrastre, diferenciasArrastre
   };
 })(typeof window !== 'undefined' ? window : globalThis);

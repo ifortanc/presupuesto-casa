@@ -343,6 +343,11 @@
   async function abrirAnio(a) {
     S.anio = await Storage.leerAnio(a);
     normalizarAnio(S.anio);
+    // Año anterior: para comprobar que el punto de partida coincide con su 31 de diciembre.
+    S.anterior = null;
+    if (S.anios.includes(a - 1)) {
+      try { S.anterior = await Storage.leerAnio(a - 1); if (S.anterior) normalizarAnio(S.anterior); } catch { S.anterior = null; }
+    }
     S.irAlInicio = true;
     localStorage.setItem('ui:anio', a);
     render();
@@ -358,6 +363,7 @@
     a.extras = a.extras || [];
     a.transferencias = a.transferencias || [];
     a.cargosIniciales = a.cargosIniciales || {};
+    a.historialAvisos = a.historialAvisos || [];
     a.extras.forEach(x => { x.fecha = Calc.fechaExtra(x, a); x.mes = Number(x.fecha.slice(5, 7)); });
   }
 
@@ -444,10 +450,47 @@
     ];
   }
 
+  /**
+   * Avisos del año. Cada uno tiene una clave (qué avisa) y una firma (con qué cifras). Si el usuario lo descarta,
+   * no vuelve a salir mientras la firma sea la misma; si las cifras cambian, vuelve a avisar.
+   */
+  let avisosActuales = [];
+  const avisoDescartado = (clave, firma) => S.anio.historialAvisos.some(h => h.estado === 'descartado' && h.clave === clave && h.firma === firma);
+  const textoPlano = html => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent.replace(/\s+/g, ' ').trim(); };
+
+  /** Diferencias entre el 31/12 del año anterior y el punto de partida de este año. */
+  function comprobarArrastre() {
+    if (!S.anterior) return null;
+    const guardado = S.anio.arrastre && S.anio.arrastre.modo;
+    const modos = guardado ? [guardado] : ['real', 'estimado'];
+    let mejor = null;
+    modos.forEach(m => {
+      const difs = Calc.diferenciasArrastre(S.catalogo, S.anterior, S.anio, m === 'estimado');
+      if (!mejor || difs.length < mejor.difs.length) mejor = { modo: m, difs };
+    });
+    if (!mejor.difs.length) return null;
+    mejor.firma = mejor.modo + '|' + mejor.difs.map(d => d.clave + '=' + d.debe).join(';');
+    return mejor;
+  }
+
+  function textoArrastre(ar) {
+    const ant = S.anterior.anio;
+    const nombreD = d => d.tipo === 'hucha' ? 'hucha de ' + ((S.anio.conceptos.find(c => c.id === d.id) || {}).nombre || d.id)
+      : d.tipo === 'cargo' ? 'cargo de ' + nombreCuenta(d.id) + ' del ' + nombreInicio() : nombreCuenta(d.id);
+    const lista = ar.difs.slice(0, 4).map(d => `<b>${esc(nombreD(d))}</b>: ${fmt(d.ahora)} → ${fmt(d.debe)}`).join(' · ') + (ar.difs.length > 4 ? ` · y ${ar.difs.length - 4} más` : '');
+    return `El punto de partida de ${S.anio.anio} no coincide con el 31 de diciembre de ${ant} (${ar.modo === 'estimado' ? 'estimado' : 'con lo pagado'}) — ${lista}`;
+  }
+
   function htmlAvisos() {
     const av = [];
+    const ar = comprobarArrastre();
+    if (ar && !avisoDescartado('arrastre', ar.firma)) {
+      av.push({ clave: 'arrastre', firma: ar.firma, clase: 'azul', html: '↻ ' + textoArrastre(ar),
+        botones: `<button type="button" class="btn" data-actualizar-arrastre>Actualizar con los de ${S.anterior.anio}</button>` });
+    }
     S.calc.pendientes.forEach(c => {
-      av.push(`<div class="aviso">⚠ <b>${esc(c.nombre)}</b>: ${c.pendiente ? 'pendiente de datos' : 'sin cuenta asignada'}${c.notas ? ' — ' + esc(c.notas) : ''}.</div>`);
+      av.push({ clave: 'pendiente:' + c.id, firma: [!!c.pendiente, c.notas || '', c.cuentaId || ''].join('|'), clase: '',
+        html: `⚠ <b>${esc(c.nombre)}</b>: ${c.pendiente ? 'pendiente de datos' : 'sin cuenta asignada'}${c.notas ? ' — ' + esc(c.notas) : ''}.` });
     });
     const rojos = [];
     cuentasActivas().forEach(id => {
@@ -457,9 +500,38 @@
       if (meses.length && id !== '' && !Calc.esTarjeta(cuenta(id))) rojos.push(`<b>${esc(nombreCuenta(id))}</b>: ${meses.join(', ')}`);
     });
     if (rojos.length) {
-      av.push(`<div class="aviso rojo">${S.vista === 'presupuesto' ? 'Gastos por encima de los ingresos' : S.vista === 'simulacion' ? 'Simulación: saldo negativo' : 'Saldo libre negativo'} — ${rojos.join(' · ')}</div>`);
+      av.push({ clave: 'rojo:' + S.vista, firma: rojos.join('|'), clase: 'rojo',
+        html: `${S.vista === 'presupuesto' ? 'Gastos por encima de los ingresos' : S.vista === 'simulacion' ? 'Simulación: saldo negativo' : 'Saldo libre negativo'} — ${rojos.join(' · ')}` });
     }
-    return av.length ? `<div class="avisos">${av.join('')}</div>` : '';
+    avisosActuales = av.filter(a => a.clave === 'arrastre' || !avisoDescartado(a.clave, a.firma));
+    return avisosActuales.length ? `<div class="avisos">${avisosActuales.map((a, i) => `<div class="aviso ${a.clase}"><span class="aviso-texto">${a.html}</span><span class="aviso-botones">${a.botones || ''}<button type="button" class="btn sec" data-descartar-aviso="${i}" title="Si está bien así, no volverá a salir mientras las cifras no cambien. Se puede reactivar en Ajustes → Avisos.">No volver a avisar</button></span></div>`).join('')}</div>` : '';
+  }
+
+  function descartarAviso(i) {
+    const a = avisosActuales[i];
+    if (!a) return;
+    if (!confirm('Este aviso no volverá a salir mientras las cifras no cambien. Podrás reactivarlo en Ajustes → Avisos. ¿Continuar?')) return;
+    S.anio.historialAvisos.push({ id: nuevoId('a'), clave: a.clave, firma: a.firma, texto: textoPlano(a.html), estado: 'descartado', fecha: new Date().toISOString() });
+    guardar();
+  }
+
+  // ---------- Avisos pasados (Ajustes) ----------
+  function htmlHistorialAvisos() {
+    const h = S.anio.historialAvisos.slice().reverse();
+    if (!h.length) return '<p class="ayuda">Aún no hay avisos descartados ni actualizaciones de saldos.</p>';
+    const fecha = f => f ? fmtFecha(f.slice(0, 10)) : '';
+    const estado = x => x.estado === 'descartado' ? 'Descartado' : x.estado === 'reactivado' ? `Reactivado el ${fecha(x.reactivado)}` : 'Saldos actualizados';
+    const filas = h.map(x => `<tr><td>${fecha(x.fecha)}</td><td>${esc(x.texto)}</td><td>${estado(x)}</td><td>${x.estado === 'descartado' ? `<button type="button" class="btn sec" data-reactivar-aviso="${x.id}">Volver a avisar</button>` : ''}</td></tr>`).join('');
+    return `<p class="ayuda">Avisos que se marcaron como «No volver a avisar» y actualizaciones de los saldos de partida. Si descartaste uno por error, pulsa «Volver a avisar». Un aviso descartado vuelve a salir solo si cambian sus cifras.</p>
+      <table class="lista"><thead><tr><th>Fecha</th><th>Aviso</th><th>Estado</th><th></th></tr></thead><tbody>${filas}</tbody></table>`;
+  }
+
+  function reactivarAviso(id) {
+    const x = S.anio.historialAvisos.find(h => h.id === id);
+    if (!x) return;
+    x.estado = 'reactivado';
+    x.reactivado = new Date().toISOString();
+    guardar();
   }
 
   // ---------- Pestaña Meses ----------
@@ -973,6 +1045,7 @@
       <div class="panel"><h2>Formas de pago</h2><div class="chips">${chips(S.catalogo.modosPago, 'modo')}</div>
         <div class="fila-botones"><button type="button" class="btn sec" data-nuevo-modo>+ Añadir forma de pago</button></div></div>
       <div class="panel"><h2>Años</h2>${htmlAnios()}</div>
+      <div class="panel"><h2>Avisos de ${S.anio.anio}</h2>${htmlHistorialAvisos()}</div>
       <div class="panel"><h2>Datos</h2>
         ${htmlAlmacen()}
         <div class="fila-botones">
@@ -1434,6 +1507,9 @@
       if ((el = q('[data-quitar-partida]'))) { S.catalogo.partidas.splice(Number(el.dataset.quitarPartida), 1); return guardar(); }
       if ((el = q('[data-quitar-modo]'))) { S.catalogo.modosPago.splice(Number(el.dataset.quitarModo), 1); return guardar(); }
       if (q('[data-crear-anio]')) return crearAnio();
+      if ((el = q('[data-descartar-aviso]'))) return descartarAviso(Number(el.dataset.descartarAviso));
+      if ((el = q('[data-reactivar-aviso]'))) return reactivarAviso(el.dataset.reactivarAviso);
+      if (q('[data-actualizar-arrastre]')) return actualizarArrastre();
       if (q('[data-crear-anterior]')) return crearAnioAnterior();
       if (q('[data-pasar-saldos]')) return pasarSaldos();
       if (q('[data-exportar]')) return exportar();
@@ -1502,39 +1578,44 @@
   }
 
   /** Pasa el saldo de cada cuenta a 31 de diciembre como saldo inicial del año siguiente. */
-  async function pasarSaldos() {
-    const a = S.anio.anio, sig = a + 1, fecha = a + '-12-31';
-    const filas = S.catalogo.cuentas.map(c => {
-      const s = Calc.saldoEnFecha(S.catalogo, S.anio, c.id, fecha);
-      return { c, real: s.real, estimado: s.estimado, pendientes: s.pendientes.length };
-    });
-    let siguiente;
-    try { siguiente = await Storage.leerAnio(sig); } catch (e) { alert('No se ha podido leer ' + sig + ': ' + e.message); return; }
-    if (!siguiente) { alert(`${sig} no existe.`); return; }
-    const pend = filas.reduce((n, f) => n + f.pendientes, 0);
-    const tabla = filas.map(f => `<tr><td>${esc(f.c.nombre)}</td><td class="num">${fmt(f.real)}</td><td class="num">${fmt(f.estimado)}</td><td class="num">${fmt(Number((siguiente.saldosIniciales || {})[f.c.id]) || 0)}</td></tr>`).join('');
+  /**
+   * Diálogo para poner como punto de partida de `destino` lo que `origen` deja a 31 de diciembre:
+   * saldos, cargo de las tarjetas y huchas. alGuardar(destino) guarda el año cambiado.
+   */
+  function dlgArrastre(origen, destino, alGuardar) {
+    const a = origen.anio, sig = destino.anio, fecha = a + '-12-31';
+    const real = Calc.arrastre(S.catalogo, origen, false), est = Calc.arrastre(S.catalogo, origen, true);
+    const pend = S.catalogo.cuentas.reduce((n, c) => n + Calc.saldoEnFecha(S.catalogo, origen, c.id, fecha).pendientes.length, 0);
+    const tabla = S.catalogo.cuentas.map(c => `<tr><td>${esc(c.nombre)}</td><td class="num">${fmt(real.saldos[c.id])}</td><td class="num">${fmt(est.saldos[c.id])}</td><td class="num">${fmt(Number(destino.saldosIniciales[c.id]) || 0)}</td></tr>`).join('');
+    const huchasR = Object.keys(real.huchas).filter(id => (destino.conceptos || []).some(c => c.id === id));
+    const modoAntes = destino.arrastre && destino.arrastre.modo;
     abrirDialogo(`
       <h2>Pasar saldos a 1 de enero de ${sig}</h2>
       <table class="lista"><thead><tr><th>Cuenta</th><th class="num">Con lo pagado</th><th class="num">Estimado</th><th class="num">Ahora en ${sig}</th></tr></thead><tbody>${tabla}</tbody></table>
       <p class="ayuda" style="margin:0"><b>Con lo pagado</b>: saldo a 31/12/${a} contando solo los pagos marcados como pagados (como en Tesorería).
-        <b>Estimado</b>: contando además los pagos previstos aún sin marcar (como en Simulación).${pend ? ` Quedan <b>${pend}</b> pagos sin marcar como pagados.` : ' Todos los pagos están marcados como pagados.'} En las tarjetas se pasa también lo que se cargará el 1 de enero (lo comprado hasta el día de corte de diciembre).</p>
+        <b>Estimado</b>: contando además los pagos previstos aún sin marcar (como en Simulación).${pend ? ` Quedan <b>${pend}</b> pagos sin marcar como pagados.` : ' Todos los pagos están marcados como pagados.'}
+        En las tarjetas se pasa también lo que se cargará el 1 de enero (lo comprado hasta el día de corte de diciembre)${huchasR.length && !destino.sinHuchas ? `, y se pasa el dinero de las ${huchasR.length} huchas` : ''}.</p>
       <label>¿Qué saldos paso?<select name="cual">
-        <option value="real" ${pend ? '' : 'selected'}>Con lo pagado</option>
-        <option value="estimado" ${pend ? 'selected' : ''}>Estimado</option></select></label>
+        <option value="real" ${(modoAntes || (pend ? 'estimado' : 'real')) === 'real' ? 'selected' : ''}>Con lo pagado</option>
+        <option value="estimado" ${(modoAntes || (pend ? 'estimado' : 'real')) === 'estimado' ? 'selected' : ''}>Estimado</option></select></label>
       <div class="acciones">
         <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
         <button type="button" class="btn" data-accion="guardar">Pasar a ${sig}</button>
       </div>`, {
       guardar: async d => {
-        siguiente.saldosIniciales = siguiente.saldosIniciales || {};
-        filas.forEach(f => { siguiente.saldosIniciales[f.c.id] = d.cual === 'estimado' ? f.estimado : f.real; });
-        // Tarjetas: lo que se cargará el primer día de cargo del año siguiente (lo comprado hasta el corte de diciembre).
-        siguiente.cargosIniciales = siguiente.cargosIniciales || {};
-        filas.filter(f => Calc.esTarjeta(f.c)).forEach(f => {
-          siguiente.cargosIniciales[f.c.id] = Calc.deudaTarjetaFinAnio(S.catalogo, S.anio, f.c.id, d.cual === 'estimado').cargo;
-        });
+        const ar = d.cual === 'estimado' ? est : real;
+        destino.saldosIniciales = destino.saldosIniciales || {};
+        destino.cargosIniciales = destino.cargosIniciales || {};
+        destino.huchasIniciales = destino.huchasIniciales || {};
+        S.catalogo.cuentas.forEach(c => { destino.saldosIniciales[c.id] = ar.saldos[c.id]; });
+        Object.entries(ar.cargos).forEach(([id, v]) => { destino.cargosIniciales[id] = v; });
+        if (!destino.sinHuchas) huchasR.forEach(id => { destino.huchasIniciales[id] = ar.huchas[id]; });
+        destino.arrastre = { modo: d.cual, fecha: new Date().toISOString() };
+        destino.historialAvisos = destino.historialAvisos || [];
+        destino.historialAvisos.push({ id: nuevoId('a'), clave: 'arrastre', firma: '', estado: 'actualizado', fecha: new Date().toISOString(),
+          texto: `Saldos de partida actualizados con los del 31/12/${a} (${d.cual === 'estimado' ? 'estimado' : 'con lo pagado'})` });
         try {
-          await Storage.guardarAnio(siguiente);
+          await alGuardar(destino);
           estado(`Saldos pasados a 1 de enero de ${sig}`);
         } catch (e) {
           alert('No se han podido guardar los saldos en ' + sig + ': ' + e.message);
@@ -1542,6 +1623,22 @@
         }
       }
     });
+  }
+
+  /** Desde el año anterior: pasa los saldos al año siguiente (que ya existe). */
+  async function pasarSaldos() {
+    const sig = S.anio.anio + 1;
+    let siguiente;
+    try { siguiente = await Storage.leerAnio(sig); } catch (e) { alert('No se ha podido leer ' + sig + ': ' + e.message); return; }
+    if (!siguiente) { alert(`${sig} no existe.`); return; }
+    normalizarAnio(siguiente);
+    dlgArrastre(S.anio, siguiente, d => Storage.guardarAnio(d));
+  }
+
+  /** Desde el aviso del año siguiente: actualiza el punto de partida con el 31 de diciembre del año anterior. */
+  function actualizarArrastre() {
+    if (!S.anterior) return;
+    dlgArrastre(S.anterior, S.anio, async () => { guardar(); await guardando; });
   }
 
   async function crearAnio() {

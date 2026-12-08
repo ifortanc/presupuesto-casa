@@ -117,14 +117,28 @@
   }
 
   // ---------- Reglas ----------
-  /** Texto de una regla: sin acentos, en minúsculas y sin números largos (referencias que cambian cada vez). */
-  const patron = m => sinAcentos(m.texto + ' ' + (m.detalle || '')).toLowerCase().replace(/\d{3,}/g, ' ').replace(/[^a-z0-9ñ.&/ ]/g, ' ').replace(/\s+/g, ' ').trim();
+  /** Texto de una regla: sin acentos, en minúsculas y sin números (referencias y fechas que cambian cada vez). */
+  const patron = m => sinAcentos(m.texto + ' ' + (m.detalle || '')).toLowerCase().replace(/\d+/g, ' ').replace(/[^a-z0-9ñ.&/ ]/g, ' ').replace(/\s+/g, ' ').trim();
   const textoDe = m => sinAcentos(m.texto + ' ' + (m.detalle || '')).toLowerCase().replace(/\s+/g, ' ');
 
-  function reglaPara(catalogo, mov) {
-    const t = textoDe(mov).replace(/\d{3,}/g, ' ').replace(/[^a-z0-9ñ.&/ ]/g, ' ').replace(/\s+/g, ' ');
-    return (catalogo.reglasBanco || []).find(r => (!r.cuentaId || r.cuentaId === mov.cuentaId) &&
-      (r.importe === null || r.importe === undefined || Math.abs(r.importe - mov.importe) < 0.005) && r.patron && t.includes(r.patron));
+  /** Regla que encaja con el movimiento. Con sinImporte, las reglas de reparto valen aunque el importe haya cambiado. */
+  function reglaPara(catalogo, mov, sinImporte) {
+    const t = textoDe(mov).replace(/\d+/g, ' ').replace(/[^a-z0-9ñ.&/ ]/g, ' ').replace(/\s+/g, ' ');
+    const reglas = (catalogo.reglasBanco || []).filter(r => (!r.cuentaId || r.cuentaId === mov.cuentaId) && r.patron && t.includes(r.patron));
+    if (sinImporte) return reglas.filter(r => r.destino && r.destino.tipo === 'reparto').pop(); // la más reciente
+    return reglas.find(r => r.importe === null || r.importe === undefined || Math.abs(r.importe - mov.importe) < 0.005);
+  }
+
+  /** Importe previsto de un destino en el mes m (lo escrito a mano si lo hay; si no, el previsto). */
+  function previstoDe(anio, d, m) {
+    if (d.tipo === 'concepto') {
+      const c = (anio.conceptos || []).find(x => x.id === d.id) || {};
+      const e = ((anio.valores || {})[d.id] || {})[m] || {};
+      return e.real !== undefined && e.real !== null && e.real !== '' && !e.banco ? Number(e.real) : Number(c.importe) || 0;
+    }
+    if (d.tipo === 'ingreso') return Number(((anio.ingresos || []).find(x => x.id === d.id) || {}).importe) || 0;
+    if (d.tipo === 'extra') return Number(((anio.extras || []).find(x => x.id === d.id) || {}).importe) || 0;
+    return 0;
   }
 
   function guardarRegla(catalogo, mov, destino, conImporte) {
@@ -177,6 +191,14 @@
     const regla = reglaPara(catalogo, mov);
     if (regla && destinoValido(catalogo, anio, regla.destino)) return Object.assign({ motivo: 'regla' }, regla.destino);
     const m = mesDe(mov.fecha);
+    // Mismo texto que un reparto guardado pero otro importe: se propone el mismo reparto con los importes previstos
+    // de cada gasto, para revisarlo antes de aceptar.
+    const rep = reglaPara(catalogo, mov, true);
+    if (rep && destinoValido(catalogo, anio, rep.destino)) {
+      const partes = rep.destino.partes.map(p => ({ tipo: p.tipo, id: p.id, importe: r2(previstoDe(anio, p, m) || Math.abs(Number(p.importe) || 0)) }));
+      const suma = r2(partes.reduce((t, p) => t + p.importe, 0));
+      return { tipo: 'reparto', partes, motivo: igual(suma, mov.importe) ? 'regla' : 'revisar' };
+    }
     const libre = (tipo, id, porMes) => !usados.has(tipo + ':' + id + (porMes ? ':' + m : ''));
     // Cargo de una tarjeta que se paga desde esta cuenta
     if (mov.importe < 0) {

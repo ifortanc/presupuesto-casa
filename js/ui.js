@@ -937,7 +937,7 @@
       .map(t => o('traspaso:' + t.id, `${fmtFecha(t.fecha)} ${nombreCuenta(t.origen)} → ${nombreCuenta(t.destino)} ${fmt(t.importe)}`));
     const cargos = S.catalogo.cuentas.filter(c => Calc.esTarjeta(c) && c.pagaDesde === mov.cuentaId).map(c => o('cargo:' + c.id, 'Cargo de ' + c.nombre));
     const prop = propuestas[mov.id];
-    return o('', '— Elegir —') + (prop && prop.tipo === 'reparto' ? o('propuesta', nombreDestino(prop)) : '') +
+    return o('', '— Elegir —') + (prop && prop.tipo === 'reparto' ? o('propuesta', (prop.motivo === 'revisar' ? 'Repartir como la última vez (revisar importes): ' : '') + nombreDestino(prop)) : '') +
       grupo('Gastos', conceptos) + grupo('Extras', extras) + grupo(mov.importe > 0 ? 'Ingresos' : 'Ingresos (devolución)', ingresos) +
       grupo('Traspasos apuntados', traspasos) + grupo('Tarjetas', cargos) +
       grupo('Otras opciones', [o('nuevo-extra', '+ Nuevo extra…'), o('nuevo-traspaso', '+ Nuevo traspaso entre cuentas…'), o('repartir', '÷ Repartir entre varios gastos…'), o('ignorar', 'Ignorar (no cuenta)')]);
@@ -948,7 +948,7 @@
     const movs = S.anio.movimientosBanco;
     propuestas = Banco.proponerTodos(S.catalogo, S.anio);
     const pend = movs.filter(m => !m.asignado);
-    const nProp = pend.filter(m => propuestas[m.id]).length;
+    const nProp = pend.filter(m => propuestas[m.id] && propuestas[m.id].motivo !== 'revisar').length;
     const cuentaDe = cu => `<span class="punto" style="background:${colorCuenta(cu)}"></span>${esc(nombreCuenta(cu))}`;
 
     // Importar
@@ -969,7 +969,7 @@
         <div class="mov-cab"><span>${fmtFecha(m.fecha)}</span><span>${cuentaDe(m.cuentaId)}</span><span class="num ${m.importe < 0 ? '' : 'positivo'}">${fmt(m.importe)} €</span></div>
         <div class="mov-texto">${esc(textoMov(m))}</div>
         <div class="mov-acciones"><select data-destino="${m.id}" aria-label="Asignar a">${opcionesDestino(m, valorDestino(p))}</select>
-          ${p ? `<span class="etq">${p.motivo === 'regla' ? 'por regla' : 'por importe'}</span>` : ''}
+          ${p ? `<span class="etq ${p.motivo === 'revisar' ? 'pend' : ''}">${p.motivo === 'regla' ? 'por regla' : p.motivo === 'revisar' ? 'revisar importes' : 'por importe'}</span>` : ''}
           ${p && p.motivo === 'regla' ? '' : `<label class="en-linea" title="La próxima vez, un movimiento con este texto se asignará igual"><input type="checkbox" data-recordar="${m.id}"> Recordar</label>`}
           <button type="button" class="btn" data-aceptar-mov="${m.id}">Aceptar</button></div></div>`;
     };
@@ -1037,13 +1037,15 @@
     if (d === 'nuevo-extra') return dlgExtraBanco(m);
     if (d === 'nuevo-traspaso') return dlgTraspasoBanco(m);
     if (d === 'repartir') return dlgRepartir(m, recordar);
+    // Reparto propuesto con los importes previstos: se abre para revisarlo.
+    if (d.tipo === 'reparto' && d.motivo === 'revisar') return dlgRepartir(m, true, d.partes);
     Banco.asignar(S.anio, id, d);
     if (recordar && d.tipo !== 'extra' && d.tipo !== 'traspaso') Banco.guardarRegla(S.catalogo, m, d, false);
     guardar();
   }
 
   function aceptarTodas() {
-    const lista = S.anio.movimientosBanco.filter(m => !m.asignado && propuestas[m.id]);
+    const lista = S.anio.movimientosBanco.filter(m => !m.asignado && propuestas[m.id] && propuestas[m.id].motivo !== 'revisar');
     if (!confirm(`¿Aceptar ${lista.length === 1 ? 'la propuesta' : 'las ' + lista.length + ' propuestas'}? Puedes deshacer cualquiera en «Asignados».`)) return;
     lista.forEach(m => Banco.asignar(S.anio, m.id, propuestas[m.id]));
     guardar();
@@ -1075,13 +1077,18 @@
     });
   }
 
-  function dlgRepartir(m, recordar) {
+  /** Reparte un movimiento entre varios destinos. previas: partes propuestas [{ tipo, id, importe }] para revisar. */
+  function dlgRepartir(m, recordar, previas) {
     const total = Math.abs(m.importe);
-    const opc = opcionesDestino(m, '').replace(/<optgroup label="Otras opciones">[\s\S]*?<\/optgroup>/, '').replace(/<option value="propuesta"[^>]*>[^<]*<\/option>/, '');
-    const fila = () => `<div class="dos fila-reparto"><label>Destino<select name="d[]">${opc}</select></label><label>Importe<input name="i[]" inputmode="decimal"></label></div>`;
+    const fila = p => {
+      const v = p ? p.tipo + ':' + p.id : '';
+      const opc = opcionesDestino(m, v).replace(/<optgroup label="Otras opciones">[\s\S]*?<\/optgroup>/, '').replace(/<option value="propuesta"[^>]*>[^<]*<\/option>/, '');
+      return `<div class="dos fila-reparto"><label>Destino<select name="d[]">${opc}</select></label><label>Importe<input name="i[]" inputmode="decimal" value="${p ? esc(String(p.importe).replace('.', ',')) : ''}"></label></div>`;
+    };
     abrirDialogo(`<h2>Repartir movimiento</h2>
       <p class="ayuda" style="margin:0">${fmtFecha(m.fecha)} · ${esc(nombreCuenta(m.cuentaId))} · ${esc(textoMov(m))} · <b>${fmt(m.importe)} €</b></p>
-      <div data-partes>${fila()}${fila()}</div>
+      ${previas ? '<p class="ayuda" style="margin:0">Mismo reparto que la última vez, con el importe previsto de cada gasto. El total del banco ha cambiado: corrige los importes hasta que no falte nada.</p>' : ''}
+      <div data-partes>${previas ? previas.map(fila).join('') : fila() + fila()}</div>
       <div class="fila-botones"><button type="button" class="btn sec" data-mas-parte>+ Otra parte</button></div>
       <p data-suma class="ayuda" style="margin:0"></p>
       <label class="en-linea"><input type="checkbox" name="recordar" ${recordar ? 'checked' : ''}> Recordar este reparto para movimientos con el mismo texto e importe</label>

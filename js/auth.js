@@ -54,7 +54,8 @@
         client_id: CONFIG.clientId, response_type: 'code', redirect_uri: redirectUri(), response_mode: 'query',
         scope: AMBITOS, state, code_challenge: challenge, code_challenge_method: 'S256'
       });
-      if (elegirCuenta) q.set('prompt', 'select_account');
+      // 'login' obliga a escribir la contraseña aunque la sesión de Microsoft siga abierta (para quitar el PIN).
+      if (elegirCuenta) q.set('prompt', elegirCuenta === 'login' ? 'login' : 'select_account');
       location.assign(AUTORIDAD + '/authorize?' + q);
     },
 

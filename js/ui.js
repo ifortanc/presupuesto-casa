@@ -47,9 +47,81 @@
     if (['presupuesto', 'tesoreria', 'simulacion'].includes(qp.get('vista'))) S.vista = qp.get('vista');
     if (['meses', 'conceptos', 'ingresos', 'extras', 'ajustes'].includes(qp.get('tab'))) S.tab = qp.get('tab');
     if (Number(qp.get('mes')) >= 1 && Number(qp.get('mes')) <= 12) S.mes = Number(qp.get('mes'));
+    // Si se vuelve de entrar con Microsoft (contraseña ya comprobada), no se pide el PIN otra vez.
+    let recienEntrado = false;
+    if (Auth.configurado() && Auth.disponible() && new URLSearchParams(location.search).has('code')) {
+      try {
+        recienEntrado = await Auth.manejarRetorno();
+        if (recienEntrado) { localStorage.setItem('auth:habia', '1'); estado('Sesión iniciada'); }
+      } catch (e) {
+        alert('No se ha podido iniciar sesión con Microsoft: ' + e.message);
+      }
+    }
+    if (!recienEntrado) await Bloqueo.pedir({ alOlvidar: olvidoPin });
+    Bloqueo.vigilar(bloquear);
     conectarEventos();
     if (Storage.almacen === 'onedrive' && !(await prepararOneDrive())) return;
     await cargarDatos();
+  }
+
+  // ---------- Bloqueo con PIN ----------
+  function bloquear() {
+    if (!Bloqueo.activo()) return;
+    if (dlg.open) dlg.close();
+    Bloqueo.pedir({ alOlvidar: olvidoPin });
+  }
+
+  /** PIN olvidado o demasiados fallos: se quita el PIN y hay que volver a entrar con la contraseña de Microsoft. */
+  function olvidoPin(forzado) {
+    const conMicrosoft = Storage.almacen === 'onedrive' && Auth.configurado() && Auth.disponible();
+    if (!conMicrosoft) {
+      if (forzado) return;
+      alert('En este dispositivo los datos no están en OneDrive, así que no se puede quitar el PIN con la cuenta Microsoft. Si lo has olvidado, borra los datos de este sitio en la configuración del navegador.');
+      return;
+    }
+    if (!forzado && !confirm('Para quitar el PIN hay que cerrar la sesión de Microsoft en este dispositivo y volver a entrar escribiendo la contraseña de tu cuenta. ¿Continuar?')) return;
+    if (forzado) alert('Se ha fallado el PIN demasiadas veces. Se cierra la sesión de Microsoft en este dispositivo: para volver a entrar hace falta la contraseña de la cuenta.');
+    Bloqueo.quitar();
+    Auth.salir();
+    localStorage.removeItem('auth:habia');
+    Auth.entrar('login');
+  }
+
+  function htmlBloqueo() {
+    if (!Bloqueo.disponible()) return '<p class="ayuda">El bloqueo con PIN solo está disponible abriendo la aplicación desde su dirección web.</p>';
+    const opcMin = [1, 5, 15, 30, 60].map(n => `<option value="${n}" ${n === Bloqueo.minutos ? 'selected' : ''}>${n} minuto${n > 1 ? 's' : ''}</option>`).join('');
+    if (!Bloqueo.activo()) {
+      return `<p>No hay PIN en este dispositivo.</p>
+        <p class="ayuda">Con un PIN, la aplicación lo pide al abrirla y tras unos minutos sin usarla. Es propio de cada dispositivo: tu pareja pone el suyo en los suyos.</p>
+        <div class="fila-botones"><button type="button" class="btn" data-pin="activar">Poner PIN</button></div>`;
+    }
+    return `<p>El PIN está <b>activado</b> en este dispositivo. Se pide al abrir la aplicación y tras
+        <select data-pin-min aria-label="Minutos sin usar">${opcMin}</select> sin usarla. También puedes bloquearla con el candado 🔒 de arriba.</p>
+      <div class="fila-botones"><button type="button" class="btn sec" data-pin="cambiar">Cambiar PIN</button><button type="button" class="btn sec" data-pin="quitar">Quitar PIN</button></div>`;
+  }
+
+  function dlgPin(accion) {
+    const campo = (name, etq) => `<label>${etq}<input type="password" name="${name}" inputmode="numeric" maxlength="12" autocomplete="off"></label>`;
+    const titulo = { activar: 'Poner PIN', cambiar: 'Cambiar PIN', quitar: 'Quitar PIN' }[accion];
+    abrirDialogo(`
+      <h2>${titulo}</h2>
+      ${accion !== 'activar' ? campo('actual', 'PIN actual') : ''}
+      ${accion !== 'quitar' ? campo('nuevo', 'PIN nuevo (de 4 a 12 cifras)') + campo('repite', 'Repite el PIN nuevo') : ''}
+      ${accion === 'activar' ? '<p class="ayuda" style="margin:0">Si lo olvidas, podrás quitarlo volviendo a entrar con la contraseña de tu cuenta Microsoft.</p>' : ''}
+      <div class="acciones">
+        <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
+        <button type="button" class="btn" data-accion="guardar">${accion === 'quitar' ? 'Quitar PIN' : 'Guardar'}</button>
+      </div>`, {
+      guardar: async d => {
+        if (accion !== 'activar' && !(await Bloqueo.comprobar(d.actual))) { alert('El PIN actual no es correcto.'); return false; }
+        if (accion === 'quitar') { Bloqueo.quitar(); estado('PIN quitado'); render(); return; }
+        if (!Bloqueo.valido(d.nuevo)) { alert('El PIN tiene que tener entre 4 y 12 cifras, solo números.'); return false; }
+        if (d.nuevo !== d.repite) { alert('Los dos PIN nuevos no coinciden.'); return false; }
+        await Bloqueo.fijar(d.nuevo);
+        estado(accion === 'activar' ? 'PIN activado' : 'PIN cambiado');
+        render();
+      }
+    });
   }
 
   /** Lee catálogo y años del almacén activo y abre el último año usado. */
@@ -285,6 +357,7 @@
 
   // ---------- Render general ----------
   function render() {
+    $('#btnBloquear').hidden = !Bloqueo.activo();
     if (!S.anio) return; // se está mostrando una pantalla de OneDrive
     S.calc = calcularAnio(S.catalogo, S.anio, { simulacion: S.vista === 'simulacion' });
     const sel = $('#selAnio');
@@ -844,6 +917,7 @@
         <table class="lista"><thead><tr><th>Cuenta</th><th class="num">Saldo a 1 de enero</th></tr></thead><tbody>${cuentas}</tbody></table>
         <div class="fila-botones" style="margin-top:10px"><button type="button" class="btn" data-nueva-cuenta>+ Nueva cuenta</button></div></div>
       ${htmlTraspasos()}
+      <div class="panel"><h2>Bloqueo con PIN</h2>${htmlBloqueo()}</div>
       <div class="panel"><h2>Partidas</h2><div class="chips">${chips(S.catalogo.partidas, 'partida')}</div>
         <div class="fila-botones"><button type="button" class="btn sec" data-nueva-partida>+ Añadir partida</button></div></div>
       <div class="panel"><h2>Formas de pago</h2><div class="chips">${chips(S.catalogo.modosPago, 'modo')}</div>
@@ -881,7 +955,8 @@
     const datos = Object.fromEntries(new FormData(dlgForm).entries());
     dlgForm.querySelectorAll('input[type=checkbox]').forEach(cb => { if (!cb.name.endsWith('[]')) datos[cb.name] = cb.checked; });
     datos._meses = [...dlgForm.querySelectorAll('input[name="meses[]"]:checked')].map(cb => Number(cb.value));
-    if (fn(datos) !== false) dlg.close();
+    // Las acciones pueden ser asíncronas (p. ej. comprobar el PIN): se cierra cuando terminan sin devolver false.
+    Promise.resolve(fn(datos)).then(r => { if (r !== false) dlg.close(); });
   });
   dlgForm.addEventListener('submit', e => {
     e.preventDefault();
@@ -1240,6 +1315,7 @@
     }));
     document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { S.tab = b.dataset.tab; render(); }));
     $('#fab').addEventListener('click', dlgRapido);
+    $('#btnBloquear').addEventListener('click', bloquear);
 
     const main = $('#main');
     main.addEventListener('click', e => {
@@ -1247,6 +1323,7 @@
       const q = sel => t.closest(sel);
       let el;
       if ((el = q('[data-od]'))) return accionOneDrive(el.dataset.od);
+      if ((el = q('[data-pin]'))) return dlgPin(el.dataset.pin);
       if (q('[data-ordenar-dia]')) return alternarOrden();
       if (q('[data-anadir-traspaso]')) return anadirTraspaso();
       if ((el = q('[data-editar-traspaso]'))) { e.preventDefault(); return dlgTraspaso(el.dataset.editarTraspaso); }
@@ -1278,6 +1355,7 @@
       if (e.target.matches('[data-importar]')) importar(e.target.files[0]);
       if (e.target.matches('[data-filtro]')) ponerFiltro(e.target.dataset.filtro, e.target.value);
       if (e.target.matches('[data-tr]')) actualizarTraspaso();
+      if (e.target.matches('[data-pin-min]')) { Bloqueo.minutos = Number(e.target.value); estado('Bloqueo tras ' + e.target.value + ' min sin usar'); }
     });
 
     // Deslizar para cambiar de mes en el móvil.

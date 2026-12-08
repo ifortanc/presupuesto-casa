@@ -859,7 +859,8 @@
     const sim = S.vista === 'simulacion';
     const filas = filasDiario();
     const cs = cuentasDiario(filas);
-    const grupos = sim ? [['est', 'Saldo simulado']] : [['real', 'Saldo real'], ['est', 'Saldo estimado']];
+    // Una columna por banco con el saldo tras cada movimiento: lo ocurrido y lo previsto, en orden de fecha.
+    const grupos = [['est', sim ? 'Saldo simulado' : 'Saldo estimado (lo ocurrido + lo previsto)']];
     const nCols = 5 + cs.length * grupos.length;
     const celdaSaldo = (mv, tipo, c, primera) => {
       const vacia = tipo === 'real' && !mv.pagado; // en lo previsto no ha cambiado nada real
@@ -892,12 +893,12 @@
     return `<div class="escritorio diario">
       <div class="panel-sup"><table class="anual">${COLS}${htmlResumenBancos()}</table></div>
       ${htmlFiltros()}
-      <div class="panel-inf"><table class="lista-diario" style="width:${600 + cs.length * grupos.length * 112}px"><colgroup><col style="width:62px"><col style="width:210px"><col style="width:110px"><col style="width:120px"><col style="width:98px">${'<col style="width:112px">'.repeat(cs.length * grupos.length)}</colgroup>
+      <div class="panel-inf"><table class="lista-diario" style="min-width:${560 + cs.length * grupos.length * 100}px"><colgroup><col style="width:64px"><col style="width:18%"><col style="width:10%"><col style="width:11%"><col style="width:100px">${'<col>'.repeat(cs.length * grupos.length)}</colgroup>
         <thead><tr class="cab1"><th class="num" rowspan="2">Fecha</th><th class="izq" rowspan="2">Concepto</th><th class="izq" rowspan="2">Partida</th><th class="izq" rowspan="2">Cuenta</th><th class="num" rowspan="2">Importe</th>${grupos.map(([, t]) => `<th class="grupo-saldo ini-grupo" colspan="${cs.length}">${t}</th>`).join('')}</tr>
         <tr class="cab2">${grupos.map(() => cs.map((c, i) => cabBanco(c).replace('class="num banco"', `class="num banco ${i === 0 ? 'ini-grupo' : ''}"`)).join('')).join('')}</tr></thead>
         <tbody>${html.join('') || `<tr><td colspan="${nCols}" class="vacio">No hay movimientos que cumplan los filtros.</td></tr>`}</tbody></table></div>
       <div class="leyenda"><span class="l-rojo">Descubierto (saldo negativo)</span>
-      <span>${sim ? 'Simulación: todos los movimientos, hechos y previstos, en orden de fecha (los previstos en cursiva), y el saldo de cada banco justo después. Pulsa uno para cambiarlo: queda solo en la simulación (marcado en morado).' : 'Tesorería: lo ocurrido (gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta del extracto) y lo previsto (en cursiva), en orden de fecha, con el saldo de cada banco justo después. Saldo real: solo con lo ocurrido (vacío en lo previsto); saldo estimado: con lo ocurrido y lo previsto. La fecha en verde es la real del banco. Solo de consulta: los cambios se hacen en Presupuesto.'} En negrita, el banco que mueve cada movimiento.</span></div>
+      <span>${sim ? 'Simulación: todos los movimientos, hechos y previstos, en orden de fecha (los previstos en cursiva), y el saldo de cada banco justo después. Pulsa uno para cambiarlo: queda solo en la simulación (marcado en morado).' : 'Tesorería: lo ocurrido (gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta del extracto) y lo previsto (en cursiva), en orden de fecha, con el saldo de cada banco justo después (lo ocurrido y lo previsto, en orden de fecha, para ver cómo evoluciona). El resumen de arriba es solo lo ocurrido. La fecha en verde es la real del banco. Solo de consulta: los cambios se hacen en Presupuesto.'} En negrita, el banco que mueve cada movimiento.</span></div>
     </div>`;
   }
 
@@ -1055,8 +1056,7 @@
         const [attrs, esSim] = refDiario(mv);
         const sub = [ddmm(mv.fecha) + (mv.banco ? ' (banco)' : ''), mv.ref && mv.ref.tipo === 'traspaso' ? nombreCuenta(mv.origen) + ' → ' + nombreCuenta(mv.destino) : nombreCuenta(mv.cuentaId)];
         if (!mv.pagado) sub.push('previsto');
-        return `<div class="item ${mv.pagado ? '' : 'previsto'}" ${attrs}><div class="nom">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${esSim ? 'sim' : ''}"><span class="${mv.importe > 0 ? 'entrada' : ''}">${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)} €</span>${sim ? `<div class="saldo-mov ${saldoNeg(mv) ? 'neg' : ''}">${esc(nombreCuenta(mv.cuentaId))}: ${fmt(mv.saldo)} €</div>`
-          : `${mv.pagado ? `<div class="saldo-mov ${saldoNeg(mv, mv.saldoReal) ? 'neg' : ''}">${esc(nombreCuenta(mv.cuentaId))} real: ${fmt(mv.saldoReal)} €</div>` : ''}<div class="saldo-mov ${saldoNeg(mv, mv.saldoEstimado) ? 'neg' : ''}">${mv.pagado ? 'estimado' : esc(nombreCuenta(mv.cuentaId)) + ' estimado'}: ${fmt(mv.saldoEstimado)} €</div>`}</div></div>`;
+        return `<div class="item ${mv.pagado ? '' : 'previsto'}" ${attrs}><div class="nom">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${esSim ? 'sim' : ''}"><span class="${mv.importe > 0 ? 'entrada' : ''}">${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)} €</span><div class="saldo-mov ${saldoNeg(mv, mv.saldoEstimado) ? 'neg' : ''}">${esc(nombreCuenta(mv.cuentaId))}: ${fmt(mv.saldoEstimado)} €</div></div></div>`;
       }).join('');
       return `<div class="movil">
       <div class="mes-nav"><button type="button" data-mes-nav="-1" aria-label="Mes anterior">‹</button><h2>${MESES[i]} ${S.anio.anio}</h2><button type="button" data-mes-nav="1" aria-label="Mes siguiente">›</button></div>

@@ -262,7 +262,7 @@ body.solo-lectura .panel-inf a[data-editar-concepto], body.solo-lectura .panel-i
 
 /* Tesorería y Simulación: diario de movimientos en orden de fecha con el saldo de la cuenta. */
 .diario .panel-sup { overflow: auto; }
-table.lista-diario { border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: .86rem; }
+table.lista-diario { border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: .86rem; width: 100%; }
 table.lista-diario th { position: sticky; top: 0; z-index: 2; background: #e2e8f0; color: #334155; font-weight: 600; padding: 6px 8px; text-align: left; white-space: nowrap; height: 30px; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; }
 table.lista-diario tr.cab2 th { top: 30px; font-weight: 500; font-size: .8rem; }
 table.lista-diario th.grupo-saldo { text-align: center; }

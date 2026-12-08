@@ -516,10 +516,105 @@
     };
   }
 
+  // ---------- Capa de simulación ----------
+  // Lo que se cambia en la vista Simulación no toca los datos reales (Presupuesto/Tesorería): se guarda
+  // aparte, en anio.simulacion, como diferencias sobre los datos reales.
+  //   celdas: valores / ingresosValores → { id: { mes: valor | null } }   (null = celda vacía en la simulación)
+  //   listas: conceptos / ingresos / extras / transferencias → { id: objeto | null }   (null = quitado)
+  //   mapas: huchasIniciales / saldosIniciales → { id: valor | null }
+  const SIM_CELDAS = ['valores', 'ingresosValores'];
+  const SIM_LISTAS = ['conceptos', 'ingresos', 'extras', 'transferencias'];
+  const SIM_MAPAS = ['huchasIniciales', 'saldosIniciales'];
+  const copiar = o => o === undefined ? undefined : JSON.parse(JSON.stringify(o));
+  const igual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  /** Copia del año con los cambios de la simulación aplicados (sin el campo simulacion). */
+  function aplicarSimulacion(anio) {
+    const sim = anio.simulacion || {};
+    const c = copiar(anio);
+    delete c.simulacion;
+    SIM_CELDAS.forEach(k => {
+      c[k] = c[k] || {};
+      Object.entries(sim[k] || {}).forEach(([id, meses]) => {
+        const v = c[k][id] = c[k][id] || {};
+        Object.entries(meses).forEach(([m, val]) => { if (val === null) delete v[m]; else v[m] = copiar(val); });
+        if (!Object.keys(v).length) delete c[k][id];
+      });
+    });
+    SIM_LISTAS.forEach(k => {
+      const cambios = sim[k] || {};
+      const lista = (c[k] || []).filter(x => cambios[x.id] !== null).map(x => cambios[x.id] ? copiar(cambios[x.id]) : x);
+      Object.entries(cambios).forEach(([id, o]) => { if (o && !lista.some(x => x.id === id)) lista.push(copiar(o)); });
+      c[k] = lista;
+    });
+    SIM_MAPAS.forEach(k => {
+      c[k] = c[k] || {};
+      Object.entries(sim[k] || {}).forEach(([id, val]) => { if (val === null) delete c[k][id]; else c[k][id] = val; });
+    });
+    return c;
+  }
+
+  /** Diferencias entre una copia simulada y el año real: lo que se guarda en anio.simulacion. */
+  function diferenciasSimulacion(simulado, real) {
+    const d = {};
+    SIM_CELDAS.forEach(k => {
+      const a = simulado[k] || {}, b = real[k] || {}, out = {};
+      new Set([...Object.keys(a), ...Object.keys(b)]).forEach(id => {
+        const ma = a[id] || {}, mb = b[id] || {};
+        new Set([...Object.keys(ma), ...Object.keys(mb)]).forEach(m => {
+          if (!igual(ma[m], mb[m])) (out[id] = out[id] || {})[m] = ma[m] === undefined ? null : copiar(ma[m]);
+        });
+      });
+      if (Object.keys(out).length) d[k] = out;
+    });
+    SIM_LISTAS.forEach(k => {
+      const a = simulado[k] || [], b = real[k] || [], out = {};
+      a.forEach(x => { const y = b.find(z => z.id === x.id); if (!y || !igual(x, y)) out[x.id] = copiar(x); });
+      b.forEach(y => { if (!a.some(x => x.id === y.id)) out[y.id] = null; });
+      if (Object.keys(out).length) d[k] = out;
+    });
+    SIM_MAPAS.forEach(k => {
+      const a = simulado[k] || {}, b = real[k] || {}, out = {};
+      new Set([...Object.keys(a), ...Object.keys(b)]).forEach(id => {
+        if (!igual(a[id], b[id])) out[id] = a[id] === undefined ? null : a[id];
+      });
+      if (Object.keys(out).length) d[k] = out;
+    });
+    return d;
+  }
+
+  /** ¿Cambia la simulación este dato? tipo: 'valores' | 'ingresosValores' (con mes) o una lista/mapa (sin mes). */
+  function simulado(anio, tipo, id, m) {
+    const s = ((anio.simulacion || {})[tipo] || {})[id];
+    if (s === undefined) return false;
+    return m === undefined ? true : s[m] !== undefined;
+  }
+
+  /** Quita de la simulación un dato (vuelve al dato real). Sin tipo, quita toda la simulación. */
+  function quitarSimulacion(anio, tipo, id, m) {
+    if (!tipo) { delete anio.simulacion; return; }
+    const s = (anio.simulacion || {})[tipo];
+    if (!s || s[id] === undefined) return;
+    if (m === undefined) delete s[id];
+    else { delete s[id][m]; if (!Object.keys(s[id]).length) delete s[id]; }
+    if (!Object.keys(s).length) delete anio.simulacion[tipo];
+    if (!Object.keys(anio.simulacion).length) delete anio.simulacion;
+  }
+
+  /** Número de datos que cambia la simulación. */
+  function cambiosSimulacion(anio) {
+    const s = anio.simulacion || {};
+    let n = 0;
+    SIM_CELDAS.forEach(k => Object.values(s[k] || {}).forEach(ms => { n += Object.keys(ms).length; }));
+    SIM_LISTAS.concat(SIM_MAPAS).forEach(k => { n += Object.keys(s[k] || {}).length; });
+    return n;
+  }
+
   global.Calc = {
     MESES, MESES_CORTOS, FRECUENCIAS, r2, usaHucha, importeMensual, esMesPago, mesesHastaPago,
     calcularConcepto, calcularIngreso, calcularAnio, crearAnioSiguiente, fechaExtra, mesExtra, extrasDelAnio,
     traspasosDelAnio, movimientosCuenta, saldoEnFecha, mesInicio, crearAnioAnterior,
-    finDeMes, traspasoHecho, esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio, arrastre, diferenciasArrastre
+    finDeMes, traspasoHecho, esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio, arrastre, diferenciasArrastre,
+    aplicarSimulacion, diferenciasSimulacion, CAMPOS_SIM: SIM_CELDAS.concat(SIM_LISTAS, SIM_MAPAS, ["simulacion"]), simulado, quitarSimulacion, cambiosSimulacion
   };
 })(typeof window !== 'undefined' ? window : globalThis);

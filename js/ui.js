@@ -6,7 +6,8 @@
 
   const S = {
     catalogo: null,
-    anio: null,
+    anio: null, // año que se ve y se edita: el real o, en la vista Simulación, una copia con los cambios simulados
+    real: null, // año real (lo que se guarda)
     anios: [],
     calc: null,
     vista: localStorage.getItem('ui:vista') || 'presupuesto',
@@ -46,6 +47,16 @@
   const nombreCuenta = id => (cuenta(id) || {}).nombre || 'Sin asignar';
   const colorCuenta = id => (cuenta(id) || {}).color || '#94a3b8';
   const estado = t => { $('#estado').textContent = t; };
+  /** Mensaje breve que desaparece solo. */
+  let tMensaje = null;
+  function mensaje(t) {
+    let el = $('#mensaje');
+    if (!el) { el = document.createElement('div'); el.id = 'mensaje'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+    el.textContent = t;
+    el.classList.add('visible');
+    clearTimeout(tMensaje);
+    tMensaje = setTimeout(() => el.classList.remove('visible'), 3500);
+  }
 
   // ---------- Carga y guardado ----------
   async function iniciar() {
@@ -208,7 +219,7 @@
 
   /** Muestra una pantalla propia (inicio de sesión, elegir carpeta…) en lugar de las pestañas. */
   function pantalla(html) {
-    S.anio = null;
+    S.anio = S.real = null;
     document.body.classList.remove('vista-meses');
     $('#fab').style.visibility = 'hidden';
     $('#main').innerHTML = `<div class="panel pantalla">${html}</div>`;
@@ -341,7 +352,7 @@
   }
 
   async function abrirAnio(a) {
-    S.anio = await Storage.leerAnio(a);
+    S.anio = S.real = await Storage.leerAnio(a);
     normalizarAnio(S.anio);
     mesDia = null;
     // Año anterior: para comprobar que el punto de partida coincide con su 31 de diciembre.
@@ -371,11 +382,27 @@
   }
 
   let guardando = Promise.resolve();
+  /** Vista Simulación de la pestaña Meses: se edita una copia y los cambios no tocan los datos reales. */
+  const enSim = () => S.vista === 'simulacion' && S.tab === 'meses';
+  /** Vista Tesorería de la pestaña Meses: solo de consulta. */
+  const soloLectura = () => S.vista === 'tesoreria' && S.tab === 'meses';
+  const simul = (tipo, id, m) => S.anio !== S.real && Calc.simulado(S.real, tipo, id, m);
+
+  /** Pasa los cambios hechos en la copia simulada a anio.simulacion; el resto de campos (avisos…) sí son reales. */
+  function recogerSimulacion() {
+    if (!S.real || S.anio === S.real) return;
+    Object.keys(S.anio).forEach(k => { if (!Calc.CAMPOS_SIM.includes(k)) S.real[k] = S.anio[k]; });
+    const d = Calc.diferenciasSimulacion(S.anio, S.real);
+    if (Object.keys(d).length) S.real.simulacion = d; else delete S.real.simulacion;
+  }
+
   function guardar() {
+    recogerSimulacion();
+    const real = S.real;
     guardando = guardando.then(async () => {
       if (Storage.enOneDrive()) estado('Guardando en OneDrive…');
       await Storage.guardarCatalogo(S.catalogo);
-      await Storage.guardarAnio(S.anio);
+      await Storage.guardarAnio(real);
       const h = new Date();
       estado(`Guardado ${String(h.getHours()).padStart(2, '0')}:${String(h.getMinutes()).padStart(2, '0')} · ${Storage.backend.nombre}`);
       if (Storage.enOneDrive()) await copiaDiaria();
@@ -398,14 +425,17 @@
   // ---------- Render general ----------
   function render() {
     $('#btnBloquear').hidden = !Bloqueo.activo();
-    if (!S.anio) return; // se está mostrando una pantalla de OneDrive
+    if (!S.real) return; // se está mostrando una pantalla de OneDrive
+    S.anio = enSim() ? Calc.aplicarSimulacion(S.real) : S.real;
+    document.body.classList.toggle('solo-lectura', soloLectura());
+    document.body.classList.toggle('en-sim', enSim());
     if (S.mes < ini()) S.mes = ini();
     S.calc = calcularAnio(S.catalogo, S.anio, { simulacion: S.vista === 'simulacion' });
     const sel = $('#selAnio');
     sel.innerHTML = S.anios.map(a => `<option ${a === S.anio.anio ? 'selected' : ''}>${a}</option>`).join('');
     document.querySelectorAll('[data-vista]').forEach(b => b.classList.toggle('activo', b.dataset.vista === S.vista));
     document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('activo', b.dataset.tab === S.tab));
-    $('#fab').style.visibility = S.tab === 'meses' ? 'visible' : 'hidden';
+    $('#fab').style.visibility = S.tab === 'meses' && !soloLectura() ? 'visible' : 'hidden';
     const main = $('#main');
     const scroll = main.querySelector('.panel-inf');
     const pos = scroll ? [scroll.scrollLeft, scroll.scrollTop] : null;
@@ -674,8 +704,9 @@
     return partes.join('\n');
   }
 
-  function claseCelda(c, r, valor) {
+  function claseCelda(c, r, valor, m) {
     const cl = ['num', 'celda'];
+    if (m && simul('valores', c.id, m)) cl.push('sim');
     if (r.esPago && ['T', 'C', 'S', 'A'].includes(c.frecuencia)) cl.push('pago');
     if (r.manual && valor !== 0) cl.push(r.pagado ? 'pagado' : 'manual');
     if (r.pendiente) cl.push('parcial');
@@ -683,8 +714,17 @@
     return cl.join(' ');
   }
 
+  const ETQ_SIM = '<span class="etq sim" title="Cambiado solo en la Simulación">simulado</span>';
+
   function htmlMeses() {
-    return htmlAvisos() + htmlEscritorio() + htmlMovil();
+    return htmlAvisos() + htmlAvisoSim() + htmlEscritorio() + htmlMovil();
+  }
+
+  /** En la Simulación: cuántos datos se han cambiado y botón para volver a los reales. */
+  function htmlAvisoSim() {
+    if (!enSim()) return '';
+    const n = Calc.cambiosSimulacion(S.real);
+    return `<div class="avisos"><div class="aviso sim"><span class="aviso-texto">${n ? `Simulación: ${n} ${n === 1 ? 'dato cambiado' : 'datos cambiados'} solo aquí (marcados en morado). No afectan a Presupuesto ni a Tesorería.` : 'Simulación: puedes cambiar importes, ingresos, extras y traspasos para probar. No afecta a Presupuesto ni a Tesorería.'}</span><span class="aviso-botones">${n ? '<button type="button" class="btn sec" data-quitar-simulacion>Volver todo al dato real</button>' : ''}</span></div></div>`;
   }
 
   // Mismas anchuras de columna en los dos paneles para que los meses queden alineados.
@@ -781,11 +821,11 @@
           const vale = S.vista !== 'tesoreria' || r.cobrado; // en Tesorería solo cuenta lo cobrado
           tot += vale ? r.valor : 0;
           serie[m - 1] += vale ? r.valor : 0;
-          celdas.push(`<td class="num celda ${r.cobrado && r.valor ? 'pagado' : r.manual ? 'manual' : ''}" data-ingreso="${ing.id}" data-mes="${m}" title="${r.cobrado ? 'Cobrado' : 'Aún no cobrado'}">${vale ? fmtCelda(r.valor) : ''}</td>`);
+          celdas.push(`<td class="num celda ${r.cobrado && r.valor ? 'pagado' : r.manual ? 'manual' : ''} ${simul('ingresosValores', ing.id, m) ? 'sim' : ''}" data-ingreso="${ing.id}" data-mes="${m}" title="${r.cobrado ? 'Cobrado' : 'Aún no cobrado'}">${vale ? fmtCelda(r.valor) : ''}</td>`);
         }
         const fi = fechaIngreso(ing, mesDiaActual());
         const vf = (ing.meses || []).includes(mesDiaActual()) || calcularIngreso(ing, S.anio, mesDiaActual()).valor;
-        return `<tr><td class="col-concepto">${esc(ing.nombre)}</td><td class="partida">Ingresos</td><td class="num fecha ${fi.real ? 'real' : ''}" title="${fi.real ? 'Fecha real (banco)' : 'Fecha prevista'}">${vf ? ddmm(fi.fecha) : ''}</td><td><span class="punto" style="background:${colorCuenta(ing.cuentaId)}"></span>${esc(nombreCuenta(ing.cuentaId))}</td><td></td><td class="num">${fmt(ing.importe)}</td>${celdas.join('')}<td class="num">${fmt(tot)}</td></tr>`;
+        return `<tr><td class="col-concepto">${esc(ing.nombre)}${simul('ingresos', ing.id) ? ETQ_SIM : ''}</td><td class="partida">Ingresos</td><td class="num fecha ${fi.real ? 'real' : ''}" title="${fi.real ? 'Fecha real (banco)' : 'Fecha prevista'}">${vf ? ddmm(fi.fecha) : ''}</td><td><span class="punto" style="background:${colorCuenta(ing.cuentaId)}"></span>${esc(nombreCuenta(ing.cuentaId))}</td><td></td><td class="num">${fmt(ing.importe)}</td>${celdas.join('')}<td class="num">${fmt(tot)}</td></tr>`;
       });
       grupo('g:__ingresos', 'Ingresos', serie, fs);
     }
@@ -804,9 +844,9 @@
           const cuenta = pres ? r.coste : v;
           tot += cuenta;
           serie[i] += cuenta;
-          return `<td class="${claseCelda(c, r, v)}" data-concepto="${c.id}" data-mes="${i + 1}" title="${esc(tituloCelda(c, r, i + 1))}">${r.pausa ? 'pausa' : fmtCelda(v)}</td>`;
+          return `<td class="${claseCelda(c, r, v, i + 1)}" data-concepto="${c.id}" data-mes="${i + 1}" title="${esc(tituloCelda(c, r, i + 1))}">${r.pausa ? 'pausa' : fmtCelda(v)}</td>`;
         }).join('');
-        const etiquetas = (c.pendiente ? '<span class="etq pend">pendiente</span>' : '') + (conHucha(c) ? `<span class="etq" title="Hucha a final de año">🐷 ${fmt(res.huchaFinal)}</span>` : '');
+        const etiquetas = (simul('conceptos', c.id) || simul('huchasIniciales', c.id) ? ETQ_SIM : '') + (c.pendiente ? '<span class="etq pend">pendiente</span>' : '') + (conHucha(c) ? `<span class="etq" title="Hucha a final de año">🐷 ${fmt(res.huchaFinal)}</span>` : '');
         return `<tr><td class="col-concepto"><a href="#" data-editar-concepto="${c.id}">${esc(c.nombre)}</a>${etiquetas}</td><td class="partida" title="${esc(c.partida || '')}">${esc(c.partida || '')}</td>${(fc => `<td class="num fecha ${fc.real ? 'real' : ''}" title="${fc.real ? 'Fecha real del pago (banco)' : 'Fecha prevista'}">${ddmm(fc.fecha)}</td>`)(fechaConcepto(c, mD))}<td><span class="punto" style="background:${colorCuenta(c.cuentaId)}"></span>${esc(nombreCuenta(c.cuentaId))}</td><td title="${esc(FRECUENCIAS[c.frecuencia].nombre)}">${c.frecuencia}${['T', 'C', 'S', 'A'].includes(c.frecuencia) ? ' · ' + MESES_CORTOS[(c.mesPago || 1) - 1] : ''}</td>${htmlImporteMensual(c)}${celdas}<td class="num">${fmt(tot)}</td></tr>`;
       });
       grupo(clave, partida, serie, fs);
@@ -822,21 +862,21 @@
         if (cuenta) serie[mx - 1] += Number(x.importe) || 0;
         const cl = x.pagado ? 'pagado' : x.real ? 'manual' : '';
         const celdas = MESES.map((_, i) => `<td class="num ${i + 1 === mx ? cl : ''}" ${i + 1 === mx ? `title="${esc(x.nombre)} · ${fmtFecha(fechaX(x))} · ${estadoExtra(x)}"` : ''}>${i + 1 === mx && cuenta ? fmt(x.importe) : ''}</td>`).join('');
-        return `<tr class="clic" data-editar-extra="${x.id}"><td class="col-concepto"><a href="#" data-editar-extra="${x.id}">${esc(x.nombre)}</a>${x.real ? '' : '<span class="etq">previsto</span>'}</td><td class="partida">${esc(x.partida || '')}</td><td class="num fecha">${fmtFecha(fechaX(x))}</td><td><span class="punto" style="background:${colorCuenta(x.cuentaId)}"></span>${esc(nombreCuenta(x.cuentaId))}</td><td></td><td></td>${celdas}<td class="num">${cuenta ? fmt(x.importe) : ''}</td></tr>`;
+        return `<tr class="clic" data-editar-extra="${x.id}"><td class="col-concepto"><a href="#" data-editar-extra="${x.id}">${esc(x.nombre)}</a>${simul('extras', x.id) ? ETQ_SIM : ''}${x.real ? '' : '<span class="etq">previsto</span>'}</td><td class="partida">${esc(x.partida || '')}</td><td class="num fecha">${fmtFecha(fechaX(x))}</td><td><span class="punto" style="background:${colorCuenta(x.cuentaId)}"></span>${esc(nombreCuenta(x.cuentaId))}</td><td></td><td></td>${celdas}<td class="num">${cuenta ? fmt(x.importe) : ''}</td></tr>`;
       });
       grupo('g:__extras', 'Extras puntuales', serie, fs);
     }
 
-    // Traspasos entre cuentas (solo Tesorería y Simulación): no son gasto, mueven dinero de una cuenta a otra.
-    const traspasos = pres ? [] : Calc.traspasosDelAnio(S.anio).filter(t => pasaCuenta(t.origen) || pasaCuenta(t.destino)).sort((a, b) => a.fecha.localeCompare(b.fecha));
+    // Traspasos entre cuentas: no son gasto, mueven dinero de una cuenta a otra. En Presupuesto se ven todos (y se marcan como hechos).
+    const traspasos = Calc.traspasosDelAnio(S.anio).filter(t => pasaCuenta(t.origen) || pasaCuenta(t.destino)).sort((a, b) => a.fecha.localeCompare(b.fecha));
     if (traspasos.length && !F.frec && !F.importe) {
       const serie = Array(12).fill(0);
       const fs = traspasos.map(t => {
         const mt = Number(t.fecha.slice(5, 7));
-        const hecho = Calc.traspasoHecho(t), vale = sim || hecho; // en Tesorería solo los hechos
+        const hecho = Calc.traspasoHecho(t), vale = pres || sim || hecho; // en Tesorería solo los hechos
         if (vale) serie[mt - 1] += Number(t.importe) || 0;
         const celdas = MESES.map((_, i) => `<td class="num traspaso ${i + 1 === mt && hecho ? 'pagado' : ''}">${i + 1 === mt && vale ? fmt(t.importe) : ''}</td>`).join('');
-        return `<tr class="clic" data-editar-traspaso="${t.id}"><td class="col-concepto"><a href="#" data-editar-traspaso="${t.id}">${esc(t.nota || 'Traspaso')}</a>${hecho ? '' : '<span class="etq">pendiente</span>'}</td><td class="partida">Traspaso</td><td class="num fecha">${fmtFecha(t.fecha)}</td><td>${esc(nombreCuenta(t.origen))} → ${esc(nombreCuenta(t.destino))}</td><td></td><td></td>${celdas}<td class="num">${fmt(t.importe)}</td></tr>`;
+        return `<tr class="clic" data-editar-traspaso="${t.id}"><td class="col-concepto"><a href="#" data-editar-traspaso="${t.id}">${esc(t.nota || 'Traspaso')}</a>${simul('transferencias', t.id) ? ETQ_SIM : ''}${hecho ? '' : '<span class="etq">pendiente</span>'}</td><td class="partida">Traspaso</td><td class="num fecha">${fmtFecha(t.fecha)}</td><td>${esc(nombreCuenta(t.origen))} → ${esc(nombreCuenta(t.destino))}</td><td></td><td></td>${celdas}<td class="num">${fmt(t.importe)}</td></tr>`;
       });
       grupo('g:__traspasos', 'Traspasos entre cuentas', serie, fs);
     }
@@ -861,7 +901,7 @@
       ${htmlFiltros()}
       <div class="panel-inf ${conceptosPlegados ? 'plegado' : ''}"><table class="anual">${COLS}<thead>${cab}</thead><tbody>${conceptosPlegados ? '' : (filas.join('') || '<tr><td class="col-concepto vacio">Ningún gasto cumple los filtros.</td></tr>')}</tbody></table></div>
       <div class="leyenda"><span class="l-pago">Mes de pago</span><span class="l-manual">Conocido (aún sin pagar)</span><span class="l-pagado">Pagado</span><span class="l-pausa">En pausa</span><span class="l-rojo">Aviso: ${pres ? 'gasto mayor que ingreso' : 'saldo negativo'}</span>
-      <span>${pres ? 'Presupuesto: el total de cada mes es la suma de lo que se ve en las celdas (en los meses de pago, el pago completo). Pasa el ratón por una celda para ver la hucha.' : sim ? 'Simulación: todos los pagos que tocan cada mes (los mensuales, los no mensuales en su mes de pago y los extras en su fecha), estén pagados o no. Saldo previsto = saldo a ' + nombreInicio() + ' + ingresos − pagos previstos.' : 'Tesorería: solo lo que ya ha ocurrido: gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta que ya ha hecho el banco. Saldo libre = saldo a ' + nombreInicio() + ' + lo cobrado − lo pagado ± lo traspasado.'}</span></div>
+      <span>${pres ? 'Presupuesto: el total de cada mes es la suma de lo que se ve en las celdas (en los meses de pago, el pago completo). Pasa el ratón por una celda para ver la hucha.' : sim ? 'Simulación: todos los pagos que tocan cada mes (los mensuales, los no mensuales en su mes de pago y los extras en su fecha), estén pagados o no. Saldo previsto = saldo a ' + nombreInicio() + ' + ingresos − pagos previstos. Lo que cambies aquí queda solo en la simulación (marcado en morado).' : 'Tesorería: solo lo que ya ha ocurrido: gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta que ya ha hecho el banco. Saldo libre = saldo a ' + nombreInicio() + ' + lo cobrado − lo pagado ± lo traspasado. Solo de consulta: los cambios se hacen en Presupuesto.'}</span></div>
     </div>`;
   }
 
@@ -873,6 +913,16 @@
       const rojo = alerta && alerta[1][i] < 0;
       return `<div class="tarjeta ${rojo ? 'rojo' : ''} ${id === null ? 'total' : ''}"><h3>${id !== null ? `<span class="punto" style="background:${colorCuenta(id)}"></span>` : ''}${esc(nom)}</h3><div class="filas">${
         filas.map(([etq, serie, al]) => `<span>${etq}</span><span class="v ${al && serie[i] < 0 ? 'neg' : ''}">${al ? '<b>' : ''}${fmt(serie[i])} €${al ? '</b>' : ''}</span>`).join('')}</div></div>`;
+    }).join('');
+
+    // Ingresos del mes: en Tesorería, solo los ya cobrados.
+    const ingresos = S.anio.ingresos.filter(pasaIngreso).map(ing => {
+      const r = calcularIngreso(ing, S.anio, m);
+      if (!r.valor || (!pres && !sim && !r.cobrado)) return '';
+      const fi = fechaIngreso(ing, m);
+      const sub = [fi.fecha ? (fi.real ? 'cobrado el ' : '') + ddmm(fi.fecha) : '', nombreCuenta(ing.cuentaId)].filter(Boolean);
+      if (!fi.real) sub.push(r.cobrado ? 'cobrado' : 'aún no cobrado');
+      return `<div class="item" data-ingreso="${ing.id}" data-mes="${m}"><div class="nom">${esc(ing.nombre)}${simul('ingresos', ing.id) ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${r.cobrado ? 'pagado' : r.manual ? 'manual' : ''} ${simul('ingresosValores', ing.id, m) ? 'sim' : ''}">${fmt(r.valor)} €</div></div>`;
     }).join('');
 
     const grupos = gruposVista(m).map(([partida, lista]) => {
@@ -888,18 +938,19 @@
         else if (conHucha(c) && !r.esPago) sub.push(`aparta para ${MESES_CORTOS[((c.mesPago || 1) - 1)]} · hucha ${fmt(r.hucha)} €`);
         else if (conHucha(c) && r.esPago && c.frecuencia !== 'MH') sub.push(`mes de pago · cubierto con la hucha ${fmt(r.cubierto)} €`);
         if (c.pendiente) sub.push('⚠ pendiente');
-        return `<div class="item" data-concepto="${c.id}" data-mes="${m}"><div class="nom">${esc(c.nombre)}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${claseCelda(c, r, v).replace('num celda', '')}">${r.pausa ? '—' : fmt(v) + ' €'}</div></div>`;
+        return `<div class="item" data-concepto="${c.id}" data-mes="${m}"><div class="nom">${esc(c.nombre)}${simul('conceptos', c.id) ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${claseCelda(c, r, v, m).replace('num celda', '')}">${r.pausa ? '—' : fmt(v) + ' €'}</div></div>`;
       }).join('');
       return items ? `<div class="lista-grupo"><h4>${esc(partida)}</h4>${items}</div>` : '';
     }).join('');
 
     const extras = extrasAnio().filter(x => mesX(x) === m && pasaExtra(x) && (pres || sim || x.pagado)).map(x =>
-      `<div class="item" data-editar-extra="${x.id}"><div class="nom">${esc(x.nombre)}<div class="sub">${fmtFecha(fechaX(x))} · ${esc(nombreCuenta(x.cuentaId))}${x.real ? '' : ' · previsto'}</div></div><div class="imp ${x.pagado ? 'pagado' : x.real ? 'manual' : ''}">${fmt(x.importe)} €</div></div>`).join('');
+      `<div class="item" data-editar-extra="${x.id}"><div class="nom">${esc(x.nombre)}${simul('extras', x.id) ? ETQ_SIM : ''}<div class="sub">${fmtFecha(fechaX(x))} · ${esc(nombreCuenta(x.cuentaId))}${x.real ? '' : ' · previsto'}</div></div><div class="imp ${x.pagado ? 'pagado' : x.real ? 'manual' : ''}">${fmt(x.importe)} €</div></div>`).join('');
 
     return `<div class="movil">
       <div class="mes-nav"><button type="button" data-mes-nav="-1" aria-label="Mes anterior">‹</button><h2>${MESES[i]} ${S.anio.anio}</h2><button type="button" data-mes-nav="1" aria-label="Mes siguiente">›</button></div>
       <div class="tarjetas">${tarjetas}</div>
       ${htmlFiltros(m)}
+      ${ingresos ? `<div class="lista-grupo"><h4>Ingresos</h4>${ingresos}</div>` : ''}
       ${extras ? `<div class="lista-grupo"><h4>Extras puntuales</h4>${extras}</div>` : ''}
       ${grupos}
     </div>`;
@@ -1224,6 +1275,7 @@
   }
 
   function dlgTraspaso(id) {
+    dlgReal = [['transferencias', id]];
     const t = S.anio.transferencias.find(x => x.id === id);
     if (!t) return;
     const a = S.anio.anio;
@@ -1316,7 +1368,24 @@
   const dlgForm = $('#dlgForm');
   let dlgAcciones = {};
 
+  // Dato que edita el próximo diálogo, para ofrecer «Volver al dato real» en la Simulación: [[tipo, id, mes?], …]
+  let dlgReal = null;
   function abrirDialogo(html, acciones) {
+    const datos = dlgReal || [];
+    dlgReal = null;
+    if (S.anio !== S.real && html.includes('data-accion="guardar"')) {
+      html = html.replace('</h2>', '</h2><p class="nota-sim">Simulación: lo que cambies aquí no afecta a Presupuesto ni a Tesorería.</p>');
+      if (datos.some(([t, id, m]) => simul(t, id, m))) {
+        html = html.replace('<div class="acciones">', '<div class="acciones"><button type="button" class="btn sec" data-accion="real" title="Quita el cambio simulado">Volver al dato real</button>');
+        acciones = Object.assign({}, acciones, {
+          real: () => {
+            datos.forEach(([t, id, m]) => Calc.quitarSimulacion(S.real, t, id, m));
+            S.anio = Calc.aplicarSimulacion(S.real);
+            guardar();
+          }
+        });
+      }
+    }
     dlgForm.innerHTML = html;
     dlgAcciones = acciones;
     dlg.showModal();
@@ -1371,6 +1440,7 @@
   }
 
   function dlgCelda(id, m) {
+    dlgReal = [['valores', id, m]];
     const c = S.anio.conceptos.find(x => x.id === id);
     const r = S.calc.conceptos[id].meses[m - 1];
     const e = (S.anio.valores[id] || {})[m] || {};
@@ -1419,6 +1489,7 @@
   }
 
   function dlgIngresoMes(id, m) {
+    dlgReal = [['ingresosValores', id, m]];
     const ing = S.anio.ingresos.find(x => x.id === id);
     const r = calcularIngreso(ing, S.anio, m);
     const e = ((S.anio.ingresosValores[id] || {})[m]) || {};
@@ -1446,6 +1517,7 @@
   }
 
   function dlgConcepto(id) {
+    dlgReal = [['conceptos', id], ['huchasIniciales', id]];
     const c = id ? S.anio.conceptos.find(x => x.id === id) : { nombre: '', partida: S.catalogo.partidas[0], cuentaId: S.catalogo.cuentas[0]?.id, frecuencia: 'M', mesPago: S.mes, dia: 1, importe: '', modoPago: S.catalogo.modosPago[0], pendiente: false, notas: '' };
     const huchaIni = id ? (S.anio.huchasIniciales[id] ?? '') : '';
     abrirDialogo(`
@@ -1510,6 +1582,7 @@
   }
 
   function dlgIngreso(id) {
+    dlgReal = [['ingresos', id]];
     const ing = id ? S.anio.ingresos.find(x => x.id === id) : { nombre: '', cuentaId: S.catalogo.cuentas[0]?.id, importe: '', meses: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] };
     abrirDialogo(`
       <h2>${id ? 'Editar ingreso' : 'Nuevo ingreso'}</h2>
@@ -1560,6 +1633,7 @@
   }
 
   function dlgExtra(id, mesPorDefecto) {
+    dlgReal = [['extras', id]];
     const x = id ? S.anio.extras.find(e => e.id === id) : { nombre: '', partida: 'Extras', cuentaId: S.catalogo.cuentas[0]?.id, fecha: fechaPorDefecto(mesPorDefecto || S.mes), importe: '', real: false };
     abrirDialogo(`
       <h2>${id ? 'Editar extra' : 'Nuevo extra puntual'}</h2>
@@ -1746,6 +1820,16 @@
       if ((el = q('[data-od]'))) return accionOneDrive(el.dataset.od);
       if ((el = q('[data-pin]'))) return dlgPin(el.dataset.pin);
       if (q('[data-ordenar-dia]') && !t.closest('select')) return alternarOrden();
+      if (soloLectura() && q('[data-editar-traspaso], [data-editar-concepto], [data-editar-extra], [data-concepto][data-mes], [data-ingreso][data-mes], [data-editar-ingreso]')) {
+        e.preventDefault();
+        return mensaje('Tesorería es solo de consulta: los cambios se hacen en Presupuesto (o en Simulación, para probar sin tocar nada).');
+      }
+      if (q('[data-quitar-simulacion]')) {
+        if (!confirm('¿Quitar todos los cambios de la simulación y volver a los datos reales?')) return;
+        Calc.quitarSimulacion(S.real);
+        S.anio = Calc.aplicarSimulacion(S.real);
+        return guardar();
+      }
       if (q('[data-anadir-traspaso]')) return anadirTraspaso();
       if ((el = q('[data-editar-traspaso]'))) { e.preventDefault(); return dlgTraspaso(el.dataset.editarTraspaso); }
       if (q('[data-quitar-filtros]')) { F.cuenta = F.frec = F.importe = ''; return ponerFiltro('cuenta', ''); }

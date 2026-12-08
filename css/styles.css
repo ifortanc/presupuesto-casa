@@ -245,3 +245,17 @@ label.en-linea select { padding: 5px 8px; border: 1px solid #cbd5e1; border-radi
 .fila-reparto { align-items: end; }
 td.fecha.real { color: #047857; font-weight: 600; }
 th[data-ordenar-dia] select { font-size: .75rem; padding: 0 2px; margin-left: 2px; }
+
+/* Simulación: datos cambiados solo en la simulación (no tocan Presupuesto ni Tesorería). */
+.aviso.sim { background: #ede9fe; color: #4c1d95; }
+.etq.sim { background: #ede9fe; color: #6d28d9; }
+td.sim, .imp.sim { outline: 2px dashed #8b5cf6; outline-offset: -3px; font-style: italic; }
+.nota-sim { margin: -4px 0 10px; padding: 6px 10px; border-radius: 6px; background: #ede9fe; color: #4c1d95; font-size: .85rem; }
+/* Tesorería: solo de consulta. */
+body.solo-lectura .panel-inf td.celda, body.solo-lectura .panel-inf tr.clic, body.solo-lectura .panel-inf a[data-editar-concepto],
+body.solo-lectura .panel-inf a[data-editar-extra], body.solo-lectura .panel-inf a[data-editar-traspaso], body.solo-lectura .movil .item { cursor: default; }
+body.solo-lectura .panel-inf a[data-editar-concepto], body.solo-lectura .panel-inf a[data-editar-extra], body.solo-lectura .panel-inf a[data-editar-traspaso] { color: inherit; text-decoration: none; }
+#mensaje { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px); max-width: min(92vw, 520px);
+  background: #1e293b; color: #fff; padding: 10px 16px; border-radius: 8px; font-size: .9rem; box-shadow: 0 6px 20px rgba(0,0,0,.25);
+  opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 1000; }
+#mensaje.visible { opacity: 1; transform: translateX(-50%); }

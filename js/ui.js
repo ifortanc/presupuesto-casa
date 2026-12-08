@@ -34,6 +34,13 @@
   const mesX = x => Calc.mesExtra(x, S.anio);
   /** Extras del año abierto (con fecha desde el 1 de enero), ordenados por fecha. */
   const extrasAnio = () => Calc.extrasDelAnio(S.anio).sort((a, b) => fechaX(a).localeCompare(fechaX(b)));
+  // Años que empiezan a mitad (p. ej. 2026 desde diciembre): los meses anteriores no existen.
+  const ini = () => Calc.mesInicio(S.anio);
+  const fuera = i => i + 1 < ini(); // i: índice de mes 0..11
+  /** ¿Aparta dinero en hucha este concepto en el año abierto? (no en los años sin huchas) */
+  const conHucha = c => usaHucha(c) && !S.anio.sinHuchas;
+  const minFecha = () => `${S.anio.anio}-${String(ini()).padStart(2, '0')}-01`;
+  const nombreInicio = () => `1 de ${MESES[ini() - 1].toLowerCase()}`;
   const nuevoId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const cuenta = id => S.catalogo.cuentas.find(c => c.id === id);
   const nombreCuenta = id => (cuenta(id) || {}).nombre || 'Sin asignar';
@@ -62,6 +69,28 @@
     conectarEventos();
     if (Storage.almacen === 'onedrive' && !(await prepararOneDrive())) return;
     await cargarDatos();
+  }
+
+  /**
+   * En un año que empieza a mitad (p. ej. 2026 desde diciembre) se quitan de las tablas anuales
+   * las columnas de los meses que no existen. Columnas: 0 concepto, 1 partida, 2 día, 3 cuenta, 4 frec., 5 importe, 6-17 meses, 18 total.
+   */
+  function quitarMesesFuera(raiz) {
+    const n = ini() - 1;
+    if (!n) return;
+    const quitar = i => i >= 6 && i < 6 + n;
+    raiz.querySelectorAll('table.anual').forEach(tb => {
+      const ancho = parseFloat(getComputedStyle(tb).width);
+      tb.querySelectorAll('col').forEach((c, i) => { if (quitar(i)) c.remove(); });
+      tb.querySelectorAll('tr').forEach(tr => [...tr.children].forEach((td, i) => { if (quitar(i)) td.remove(); }));
+      tb.style.width = (ancho - 86 * n) + 'px';
+    });
+  }
+
+  /** Mes siguiente o anterior, sin salir de los meses del año. */
+  function moverMes(m, paso) {
+    const n = 13 - ini();
+    return ini() + ((m - ini() + paso) % n + n) % n;
   }
 
   // ---------- Bloqueo con PIN ----------
@@ -314,6 +343,7 @@
   async function abrirAnio(a) {
     S.anio = await Storage.leerAnio(a);
     normalizarAnio(S.anio);
+    S.irAlInicio = true;
     localStorage.setItem('ui:anio', a);
     render();
   }
@@ -359,6 +389,7 @@
   function render() {
     $('#btnBloquear').hidden = !Bloqueo.activo();
     if (!S.anio) return; // se está mostrando una pantalla de OneDrive
+    if (S.mes < ini()) S.mes = ini();
     S.calc = calcularAnio(S.catalogo, S.anio, { simulacion: S.vista === 'simulacion' });
     const sel = $('#selAnio');
     sel.innerHTML = S.anios.map(a => `<option ${a === S.anio.anio ? 'selected' : ''}>${a}</option>`).join('');
@@ -372,12 +403,14 @@
     main.innerHTML = ({
       meses: htmlMeses, conceptos: htmlConceptos, ingresos: htmlIngresos, extras: htmlExtras, ajustes: htmlAjustes
     })[S.tab]();
+    quitarMesesFuera(main);
     const inf = main.querySelector('.panel-inf');
     const sup = main.querySelector('.panel-sup');
     if (inf && sup) {
       // El panel de arriba se desplaza en horizontal a la vez que el de abajo.
       inf.addEventListener('scroll', () => { sup.scrollLeft = inf.scrollLeft; }, { passive: true });
-      if (pos) { inf.scrollLeft = pos[0]; inf.scrollTop = pos[1]; }
+      if (pos && !S.irAlInicio) { inf.scrollLeft = pos[0]; inf.scrollTop = pos[1]; }
+      S.irAlInicio = false;
       sup.scrollLeft = inf.scrollLeft;
     }
     actualizarTraspaso();
@@ -419,7 +452,7 @@
     cuentasActivas().forEach(id => {
       const t = S.calc.porCuenta[id];
       const serie = S.vista === 'presupuesto' ? t.diferencia : t.saldoLibre;
-      const meses = serie.map((v, i) => v < 0 ? MESES_CORTOS[i] : null).filter(Boolean);
+      const meses = serie.map((v, i) => v < 0 && !fuera(i) ? MESES_CORTOS[i] : null).filter(Boolean);
       if (meses.length && id !== '') rojos.push(`<b>${esc(nombreCuenta(id))}</b>: ${meses.join(', ')}`);
     });
     if (rojos.length) {
@@ -519,7 +552,7 @@
   function tituloCelda(c, r, m) {
     const partes = [`${c.nombre} · ${MESES[m - 1]}`];
     if (r.pausa) partes.push('En pausa');
-    if (usaHucha(c)) {
+    if (conHucha(c)) {
       if (r.esPago) {
         partes.push(`Pago: ${fmt(r.pago)} €`);
         if (c.frecuencia === 'MH') partes.push(`Cuota fija del mes: ${fmt(r.aportacion)} €`);
@@ -572,7 +605,7 @@
     const tituloSup = t => `<th class="col-concepto izq plegable" data-plegar="bancos" title="Pulsa para plegar o desplegar">${flecha('bancos')}${t}</th>`;
     const T = S.calc.total;
     const sum = a => a.reduce((x, y) => x + y, 0);
-    const meses = MESES_CORTOS.map(m => `<th>${m}</th>`).join('');
+    const meses = MESES_CORTOS.map((m, i) => `<th class="${fuera(i) ? 'fuera' : ''}">${m}</th>`).join('');
     const punto = id => `<span class="punto" style="background:${colorCuenta(id)}"></span>`;
 
     if (S.vista === 'presupuesto') {
@@ -580,36 +613,36 @@
       const filas = ids.map(id => {
         const t = S.calc.porCuenta[id];
         const dif = Calc.r2(t.ingresoMedio - t.previsto);
-        const celdas = t.gastos.map(g => `<td class="num ${id !== '' && g > t.ingresoMedio ? 'rojo' : ''}">${fmt(g)}</td>`).join('');
+        const celdas = t.gastos.map((g, i) => fuera(i) ? '<td></td>' : `<td class="num ${id !== '' && g > t.ingresoMedio ? 'rojo' : ''}">${fmt(g)}</td>`).join('');
         return `<tr><td class="col-concepto">${punto(id)}<b>${esc(nombreCuenta(id))}</b></td><td></td><td></td><td class="num">${fmt(t.ingresoMedio)}</td><td class="num">${fmt(t.previsto)}</td><td class="num ${dif < 0 ? 'neg' : ''}">${fmt(dif)}</td>${celdas}<td class="num">${fmt(sum(t.gastos))}</td></tr>`;
       });
       const difT = Calc.r2(T.ingresoMedio - T.previsto);
       filas.push(`<tr class="resumen total"><td class="col-concepto">Total gastos</td><td></td><td></td><td class="num">${fmt(T.ingresoMedio)}</td><td class="num">${fmt(T.previsto)}</td><td class="num ${difT < 0 ? 'neg' : ''}">${fmt(difT)}</td>${
-        T.gastos.map(g => `<td class="num">${fmt(g)}</td>`).join('')}<td class="num">${fmt(sum(T.gastos))}</td></tr>`);
+        T.gastos.map((g, i) => fuera(i) ? '<td></td>' : `<td class="num">${fmt(g)}</td>`).join('')}<td class="num">${fmt(sum(T.gastos))}</td></tr>`);
       filas.push(`<tr class="resumen total"><td class="col-concepto">Diferencia con ingresos</td><td></td><td></td><td></td><td></td><td></td>${
-        T.diferencia.map(d => `<td class="num ${d < 0 ? 'rojo' : ''}">${fmt(d)}</td>`).join('')}<td class="num ${sum(T.diferencia) < 0 ? 'neg' : ''}">${fmt(sum(T.diferencia))}</td></tr>`);
+        T.diferencia.map((d, i) => fuera(i) ? '<td></td>' : `<td class="num ${d < 0 ? 'rojo' : ''}">${fmt(d)}</td>`).join('')}<td class="num ${sum(T.diferencia) < 0 ? 'neg' : ''}">${fmt(sum(T.diferencia))}</td></tr>`);
       return cab + `<tbody>${filas.join('')}</tbody>`;
     }
 
     // Tesorería y simulación (mismo formato)
     const sim = S.vista === 'simulacion';
-    const cab = `<thead><tr>${tituloSup(sim ? 'Saldo previsto por banco' : 'Saldo libre por banco')}<th></th><th></th><th>Saldo 1 ene</th><th></th><th></th>${meses}<th>Fin de año</th></tr></thead>`;
+    const cab = `<thead><tr>${tituloSup(sim ? 'Saldo previsto por banco' : 'Saldo libre por banco')}<th></th><th></th><th>Saldo ${ini() > 1 ? '1 ' + MESES_CORTOS[ini() - 1].toLowerCase() : '1 ene'}</th><th></th><th></th>${meses}<th>Fin de año</th></tr></thead>`;
     const filas = ids.filter(id => id !== '').map(id => {
       const t = S.calc.porCuenta[id];
       return `<tr><td class="col-concepto">${punto(id)}<b>${esc(nombreCuenta(id))}</b></td><td></td><td></td><td class="num">${fmt(Number(S.anio.saldosIniciales[id]) || 0)}</td><td></td><td></td>${
-        t.saldoLibre.map(v => `<td class="num ${v < 0 ? 'rojo' : ''}">${fmt(v)}</td>`).join('')}<td class="num ${t.saldoLibre[11] < 0 ? 'neg' : ''}">${fmt(t.saldoLibre[11])}</td></tr>`;
+        t.saldoLibre.map((v, i) => fuera(i) ? '<td></td>' : `<td class="num ${v < 0 ? 'rojo' : ''}">${fmt(v)}</td>`).join('')}<td class="num ${t.saldoLibre[11] < 0 ? 'neg' : ''}">${fmt(t.saldoLibre[11])}</td></tr>`;
     });
     [['Entradas', T.ingresosReal, false, false], [sim ? 'Pagos previstos' : 'Pagos realizados', T.salidas, false, false], [sim ? 'Saldo previsto total' : 'Saldo libre total', T.saldoLibre, true, true]].forEach(([etq, serie, esSaldo, alerta]) => {
       const fin = esSaldo ? serie[11] : sum(serie);
       filas.push(`<tr class="resumen total"><td class="col-concepto">${etq}</td><td></td><td></td><td></td><td></td><td></td>${
-        serie.map(v => `<td class="num ${alerta && v < 0 ? 'rojo' : ''}">${fmt(v)}</td>`).join('')}<td class="num">${fmt(fin)}</td></tr>`);
+        serie.map((v, i) => fuera(i) ? '<td></td>' : `<td class="num ${alerta && v < 0 ? 'rojo' : ''}">${fmt(v)}</td>`).join('')}<td class="num">${fmt(fin)}</td></tr>`);
     });
     return cab + `<tbody>${filas.join('')}</tbody>`;
   }
 
   /** Columna Importe: lo que se guarda cada mes; el importe de cada pago va en la información emergente. */
   function htmlImporteMensual(c) {
-    if (!usaHucha(c) || c.frecuencia === 'MH') return `<td class="num">${fmt(c.importe)}</td>`;
+    if (!conHucha(c) || c.frecuencia === 'MH') return `<td class="num">${fmt(c.importe)}</td>`;
     const titulo = `Se guardan ${fmt(Calc.importeMensual(c))} € al mes para un pago de ${fmt(c.importe)} € en ${MESES[(c.mesPago || 1) - 1].toLowerCase()}` +
       `${c.frecuencia !== 'A' ? ' (y cada ' + FRECUENCIAS[c.frecuencia].periodo + ' meses)' : ''}.` +
       ' El primer año puede guardarse algo más hasta el primer pago, porque la hucha empieza vacía.';
@@ -618,7 +651,7 @@
 
   function htmlEscritorio() {
     const pres = S.vista === 'presupuesto', sim = S.vista === 'simulacion';
-    const cab = `<tr><th class="col-concepto izq plegable" data-plegar="conceptos" title="Pulsa para plegar o desplegar">${flecha('conceptos')}Conceptos</th><th class="izq">Partida</th>${thDia()}<th class="izq">Cuenta</th><th class="izq">Frec.</th><th>Importe</th>${MESES_CORTOS.map(m => `<th>${m}</th>`).join('')}<th>Total año</th></tr>`;
+    const cab = `<tr><th class="col-concepto izq plegable" data-plegar="conceptos" title="Pulsa para plegar o desplegar">${flecha('conceptos')}Conceptos</th><th class="izq">Partida</th>${thDia()}<th class="izq">Cuenta</th><th class="izq">Frec.</th><th>Importe</th>${MESES_CORTOS.map((m, i) => `<th class="${fuera(i) ? 'fuera' : ''}">${m}</th>`).join('')}<th>Total año</th></tr>`;
     const filas = [];
     // Añade un grupo: cabecera con el subtotal de cada mes y, si está desplegado, sus filas.
     const grupo = (clave, etiqueta, serie, filasGrupo) => {
@@ -634,6 +667,7 @@
         let tot = 0;
         const celdas = [];
         for (let m = 1; m <= 12; m++) {
+          if (m < ini()) { celdas.push('<td></td>'); continue; }
           const r = calcularIngreso(ing, S.anio, m);
           tot += r.valor;
           serie[m - 1] += r.valor;
@@ -651,6 +685,7 @@
         const res = S.calc.conceptos[c.id];
         let tot = 0;
         const celdas = res.meses.map((r, i) => {
+          if (r.fuera) return '<td></td>';
           // Tesorería: solo lo que ya se ha pagado. Simulación: todo lo que toca pagar ese mes.
           const v = pres ? r.mostrado : sim ? r.salida : r.pagadoImporte;
           const cuenta = pres ? r.coste : v;
@@ -658,7 +693,7 @@
           serie[i] += cuenta;
           return `<td class="${claseCelda(c, r, v)}" data-concepto="${c.id}" data-mes="${i + 1}" title="${esc(tituloCelda(c, r, i + 1))}">${r.pausa ? 'pausa' : fmtCelda(v)}</td>`;
         }).join('');
-        const etiquetas = (c.pendiente ? '<span class="etq pend">pendiente</span>' : '') + (usaHucha(c) ? `<span class="etq" title="Hucha a final de año">🐷 ${fmt(res.huchaFinal)}</span>` : '');
+        const etiquetas = (c.pendiente ? '<span class="etq pend">pendiente</span>' : '') + (conHucha(c) ? `<span class="etq" title="Hucha a final de año">🐷 ${fmt(res.huchaFinal)}</span>` : '');
         return `<tr><td class="col-concepto"><a href="#" data-editar-concepto="${c.id}">${esc(c.nombre)}</a>${etiquetas}</td><td class="partida" title="${esc(c.partida || '')}">${esc(c.partida || '')}</td><td class="num">${c.dia || ''}</td><td><span class="punto" style="background:${colorCuenta(c.cuentaId)}"></span>${esc(nombreCuenta(c.cuentaId))}</td><td title="${esc(FRECUENCIAS[c.frecuencia].nombre)}">${c.frecuencia}${['T', 'C', 'S', 'A'].includes(c.frecuencia) ? ' · ' + MESES_CORTOS[(c.mesPago || 1) - 1] : ''}</td>${htmlImporteMensual(c)}${celdas}<td class="num">${fmt(tot)}</td></tr>`;
       });
       grupo(clave, partida, serie, fs);
@@ -698,7 +733,7 @@
       ${htmlFiltros()}
       <div class="panel-inf ${conceptosPlegados ? 'plegado' : ''}"><table class="anual">${COLS}<thead>${cab}</thead><tbody>${conceptosPlegados ? '' : (filas.join('') || '<tr><td class="col-concepto vacio">Ningún gasto cumple los filtros.</td></tr>')}</tbody></table></div>
       <div class="leyenda"><span class="l-pago">Mes de pago</span><span class="l-manual">Conocido (aún sin pagar)</span><span class="l-pagado">Pagado</span><span class="l-pausa">En pausa</span><span class="l-rojo">Aviso: ${pres ? 'gasto mayor que ingreso' : 'saldo negativo'}</span>
-      <span>${pres ? 'Presupuesto: el total de cada mes es la suma de lo que se ve en las celdas (en los meses de pago, el pago completo). Pasa el ratón por una celda para ver la hucha.' : sim ? 'Simulación: todos los pagos que tocan cada mes (los mensuales, los no mensuales en su mes de pago y los extras en su fecha), estén pagados o no. Saldo previsto = saldo a 1 de enero + ingresos − pagos previstos.' : 'Tesorería: solo los gastos marcados como pagados. Saldo libre = saldo a 1 de enero + ingresos − pagos realizados.'}</span></div>
+      <span>${pres ? 'Presupuesto: el total de cada mes es la suma de lo que se ve en las celdas (en los meses de pago, el pago completo). Pasa el ratón por una celda para ver la hucha.' : sim ? 'Simulación: todos los pagos que tocan cada mes (los mensuales, los no mensuales en su mes de pago y los extras en su fecha), estén pagados o no. Saldo previsto = saldo a ' + nombreInicio() + ' + ingresos − pagos previstos.' : 'Tesorería: solo los gastos marcados como pagados. Saldo libre = saldo a ' + nombreInicio() + ' + ingresos − pagos realizados.'}</span></div>
     </div>`;
   }
 
@@ -721,8 +756,8 @@
         if (ordenDia) sub.unshift(c.partida || 'Sin partida'); // agrupado por día: la partida no sale en la cabecera
         if (c.dia) sub.unshift('día ' + c.dia);
         if (r.pausa) sub.push('en pausa');
-        else if (usaHucha(c) && !r.esPago) sub.push(`aparta para ${MESES_CORTOS[((c.mesPago || 1) - 1)]} · hucha ${fmt(r.hucha)} €`);
-        else if (usaHucha(c) && r.esPago && c.frecuencia !== 'MH') sub.push(`mes de pago · cubierto con la hucha ${fmt(r.cubierto)} €`);
+        else if (conHucha(c) && !r.esPago) sub.push(`aparta para ${MESES_CORTOS[((c.mesPago || 1) - 1)]} · hucha ${fmt(r.hucha)} €`);
+        else if (conHucha(c) && r.esPago && c.frecuencia !== 'MH') sub.push(`mes de pago · cubierto con la hucha ${fmt(r.cubierto)} €`);
         if (c.pendiente) sub.push('⚠ pendiente');
         return `<div class="item" data-concepto="${c.id}" data-mes="${m}"><div class="nom">${esc(c.nombre)}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${claseCelda(c, r, v).replace('num celda', '')}">${r.pausa ? '—' : fmt(v) + ' €'}</div></div>`;
       }).join('');
@@ -780,7 +815,7 @@
   function htmlTraspasos() {
     const a = S.anio.anio;
     const hoy = new Date().toISOString().slice(0, 10);
-    const fecha = hoy.slice(0, 4) === String(a) ? hoy : a + '-01-01';
+    const fecha = hoy.slice(0, 4) === String(a) && hoy >= minFecha() ? hoy : minFecha();
     const cs = S.catalogo.cuentas;
     const opc = sel => cs.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.nombre)}</option>`).join('');
     const lista = Calc.traspasosDelAnio(S.anio).sort((x, y) => x.fecha.localeCompare(y.fecha)).map(t =>
@@ -788,7 +823,7 @@
     return `<div class="panel" id="panelTraspasos"><h2>Traspasos entre cuentas</h2>
       <p class="ayuda">Elige una fecha y una cuenta para ver el saldo que tendrá ese día. Si aún hay pagos de esos días sin marcar como pagados, verás el <b>estimado</b>. Después indica cuánto traspasar y a qué cuenta. Los traspasos se reflejan en Tesorería y en Simulación.</p>
       <div class="form-traspaso">
-        <label>Fecha<input type="date" data-tr="fecha" value="${fecha}" min="${a}-01-01" max="${a}-12-31"></label>
+        <label>Fecha<input type="date" data-tr="fecha" value="${fecha}" min="${minFecha()}" max="${a}-12-31"></label>
         <label>Cuenta<select data-tr="origen">${opc(cs[0]?.id)}</select></label>
         <label>Importe a traspasar<input data-tr="importe" inputmode="decimal" autocomplete="off" placeholder="0,00"></label>
         <label>Traspasar a<select data-tr="destino">${opc(cs[1]?.id || cs[0]?.id)}</select></label>
@@ -855,7 +890,7 @@
     abrirDialogo(`
       <h2>Traspaso</h2>
       <div class="dos">
-        <label>Fecha<input type="date" name="fecha" value="${t.fecha}" min="${a}-01-01" max="${a}-12-31"></label>
+        <label>Fecha<input type="date" name="fecha" value="${t.fecha}" min="${minFecha()}" max="${a}-12-31"></label>
         <label>Importe<input name="importe" inputmode="decimal" value="${t.importe}"></label>
       </div>
       <div class="dos">
@@ -914,7 +949,7 @@
     return `
       <div class="panel"><h2>Cuentas</h2>
         <p class="ayuda">El saldo inicial es lo que hay en la cuenta el 1 de enero de ${S.anio.anio}; la vista de tesorería parte de él.</p>
-        <table class="lista"><thead><tr><th>Cuenta</th><th class="num">Saldo a 1 de enero</th></tr></thead><tbody>${cuentas}</tbody></table>
+        <table class="lista"><thead><tr><th>Cuenta</th><th class="num">Saldo a ${nombreInicio()}</th></tr></thead><tbody>${cuentas}</tbody></table>
         <div class="fila-botones" style="margin-top:10px"><button type="button" class="btn" data-nueva-cuenta>+ Nueva cuenta</button></div></div>
       ${htmlTraspasos()}
       <div class="panel"><h2>Bloqueo con PIN</h2>${htmlBloqueo()}</div>
@@ -922,9 +957,7 @@
         <div class="fila-botones"><button type="button" class="btn sec" data-nueva-partida>+ Añadir partida</button></div></div>
       <div class="panel"><h2>Formas de pago</h2><div class="chips">${chips(S.catalogo.modosPago, 'modo')}</div>
         <div class="fila-botones"><button type="button" class="btn sec" data-nuevo-modo>+ Añadir forma de pago</button></div></div>
-      <div class="panel"><h2>Años</h2>
-        <p class="ayuda">"Crear año siguiente" copia conceptos e ingresos, y arrastra el saldo de las huchas y de las cuentas a final de año.</p>
-        <div class="fila-botones"><button type="button" class="btn" data-crear-anio>Crear ${S.anio.anio + 1}</button></div></div>
+      <div class="panel"><h2>Años</h2>${htmlAnios()}</div>
       <div class="panel"><h2>Datos</h2>
         ${htmlAlmacen()}
         <div class="fila-botones">
@@ -999,8 +1032,8 @@
     const e = (S.anio.valores[id] || {})[m] || {};
     let etiqueta = 'Importe real o seguro de este mes', previsto = Number(c.importe) || 0, info = '';
     // Los meses en que solo se aparta dinero a la hucha no son un pago: no se pueden marcar como pagados.
-    const conPago = !usaHucha(c) || r.esPago;
-    if (usaHucha(c)) {
+    const conPago = !conHucha(c) || r.esPago;
+    if (conHucha(c)) {
       if (r.esPago) {
         if (c.frecuencia === 'MH') {
           etiqueta = 'Factura real de este mes';
@@ -1173,7 +1206,7 @@
   function validarFecha(v) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) { alert('Indica la fecha de pago.'); return null; }
     const a = String(S.anio.anio);
-    if (v < a + '-01-01') { alert(`La fecha es anterior al 1 de enero de ${a}. Solo se apuntan extras a partir de esa fecha.`); return null; }
+    if (v < minFecha()) { alert(`La fecha es anterior al ${nombreInicio()} de ${a}. Solo se apuntan extras a partir de esa fecha.`); return null; }
     if (v > a + '-12-31') { alert(`La fecha es de ${v.slice(0, 4)}. Apúntalo en ese año.`); return null; }
     return v;
   }
@@ -1184,7 +1217,7 @@
       <h2>${id ? 'Editar extra' : 'Nuevo extra puntual'}</h2>
       <label>Concepto<input name="nombre" value="${esc(x.nombre)}"></label>
       <div class="dos">
-        <label>Fecha de pago<input type="date" name="fecha" value="${id ? fechaX(x) : x.fecha}" min="${S.anio.anio}-01-01" max="${S.anio.anio}-12-31" required></label>
+        <label>Fecha de pago<input type="date" name="fecha" value="${id ? fechaX(x) : x.fecha}" min="${minFecha()}" max="${S.anio.anio}-12-31" required></label>
         <label>Importe<input name="importe" inputmode="decimal" value="${x.importe}"></label>
       </div>
       <div class="dos">
@@ -1227,7 +1260,7 @@
       <label>¿Qué es?<select name="concepto" data-rapido><option value="">— Gasto extra puntual —</option>${grupos}</select></label>
       <div class="dos">
         <label data-solo-concepto>Mes<select name="mes">${optMeses(S.mes)}</select></label>
-        <label data-solo-extra>Fecha de pago<input type="date" name="fecha" value="${fechaPorDefecto(S.mes)}" min="${S.anio.anio}-01-01" max="${S.anio.anio}-12-31"></label>
+        <label data-solo-extra>Fecha de pago<input type="date" name="fecha" value="${fechaPorDefecto(S.mes)}" min="${minFecha()}" max="${S.anio.anio}-12-31"></label>
         <label>Importe<input name="importe" inputmode="decimal" autocomplete="off"></label>
       </div>
       ${selEstado(true, false)}
@@ -1272,7 +1305,7 @@
       <label>Nombre<input name="nombre" value="${esc(c.nombre)}"></label>
       <div class="dos">
         <label>Color<input type="color" name="color" value="${c.color}"></label>
-        <label>Saldo a 1 de enero de ${S.anio.anio}<input name="saldo" inputmode="decimal" value="${id ? (S.anio.saldosIniciales[id] ?? '') : ''}"></label>
+        <label>Saldo a ${nombreInicio()} de ${S.anio.anio}<input name="saldo" inputmode="decimal" value="${id ? (S.anio.saldosIniciales[id] ?? '') : ''}"></label>
       </div>
       <div class="acciones">
         ${id ? '<button type="button" class="btn peligro izq" data-accion="borrar">Borrar</button>' : ''}
@@ -1335,7 +1368,7 @@
       if ((el = q('[data-ingreso][data-mes]'))) return dlgIngresoMes(el.dataset.ingreso, Number(el.dataset.mes));
       if ((el = q('[data-editar-ingreso]'))) return dlgIngreso(el.dataset.editarIngreso);
       if ((el = q('[data-editar-cuenta]'))) return dlgCuenta(el.dataset.editarCuenta);
-      if ((el = q('[data-mes-nav]'))) { S.mes = ((S.mes - 1 + Number(el.dataset.mesNav) + 12) % 12) + 1; return render(); }
+      if ((el = q('[data-mes-nav]'))) { S.mes = moverMes(S.mes, Number(el.dataset.mesNav)); return render(); }
       if (q('[data-nuevo-concepto]')) return dlgConcepto(null);
       if (q('[data-nuevo-ingreso]')) return dlgIngreso(null);
       if (q('[data-nuevo-extra]')) return dlgExtra(null);
@@ -1345,6 +1378,8 @@
       if ((el = q('[data-quitar-partida]'))) { S.catalogo.partidas.splice(Number(el.dataset.quitarPartida), 1); return guardar(); }
       if ((el = q('[data-quitar-modo]'))) { S.catalogo.modosPago.splice(Number(el.dataset.quitarModo), 1); return guardar(); }
       if (q('[data-crear-anio]')) return crearAnio();
+      if (q('[data-crear-anterior]')) return crearAnioAnterior();
+      if (q('[data-pasar-saldos]')) return pasarSaldos();
       if (q('[data-exportar]')) return exportar();
       if (q('[data-reset]')) return reset();
     });
@@ -1366,8 +1401,83 @@
       const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
       x0 = null;
       if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-        S.mes = ((S.mes - 1 + (dx < 0 ? 1 : -1) + 12) % 12) + 1;
+        S.mes = moverMes(S.mes, dx < 0 ? 1 : -1);
         render();
+      }
+    });
+  }
+
+  function htmlAnios() {
+    const a = S.anio.anio, sig = a + 1, ant = a - 1;
+    const partes = [];
+    if (ini() > 1) partes.push(`<p>${a} empieza en <b>${MESES[ini() - 1].toLowerCase()}</b>${S.anio.sinHuchas ? ' y no aparta dinero para huchas: solo cuentan los pagos que caen en cada mes' : ''}.</p>`);
+    if (S.anios.includes(sig)) {
+      partes.push(`<h3>Pasar los saldos a ${sig}</h3>
+        <p class="ayuda">Pone como saldo a 1 de enero de ${sig} lo que tenga cada cuenta el 31 de diciembre de ${a}. Antes de cambiar nada, te enseña las cifras.</p>
+        <div class="fila-botones" style="margin-bottom:12px"><button type="button" class="btn" data-pasar-saldos>Pasar saldos a 1 de enero de ${sig}</button></div>`);
+    } else {
+      partes.push(`<h3>Crear ${sig}</h3>
+        <p class="ayuda">Copia conceptos e ingresos, y arrastra el saldo de las huchas y de las cuentas a final de año.</p>
+        <div class="fila-botones" style="margin-bottom:12px"><button type="button" class="btn" data-crear-anio>Crear ${sig}</button></div>`);
+    }
+    if (!S.anios.includes(ant) && ini() === 1) {
+      const opc = MESES.map((m, i) => `<option value="${i + 1}" ${i === 11 ? 'selected' : ''}>${m}</option>`).join('');
+      partes.push(`<h3>Crear ${ant} (empezando a mitad de año)</h3>
+        <p class="ayuda">Para empezar a usar la aplicación antes de ${a}. Copia los conceptos e ingresos de ${a}; los meses anteriores al elegido no existen y no se aparta nada para huchas (solo cuentan los pagos que caen en cada mes).</p>
+        <div class="fila-botones"><label class="en-linea">Empieza en <select data-mes-anterior>${opc}</select></label>
+        <button type="button" class="btn sec" data-crear-anterior>Crear ${ant}</button></div>`);
+    }
+    return partes.join('');
+  }
+
+  async function crearAnioAnterior() {
+    const ant = S.anio.anio - 1;
+    const inicio = Number(($('[data-mes-anterior]') || {}).value) || 12;
+    if (S.anios.includes(ant)) { alert(`${ant} ya existe.`); return; }
+    if (!confirm(`¿Crear ${ant} empezando en ${MESES[inicio - 1].toLowerCase()}, con los conceptos e ingresos de ${S.anio.anio}? Después pon en Ajustes el saldo de cada cuenta a 1 de ${MESES[inicio - 1].toLowerCase()}.`)) return;
+    try {
+      await Storage.guardarAnio(Calc.crearAnioAnterior(S.anio, inicio));
+      S.anios = await Storage.aniosDisponibles();
+      S.tab = 'ajustes';
+      await abrirAnio(ant);
+      estado(`${ant} creado`);
+    } catch (e) { alert('No se ha podido crear el año: ' + e.message); }
+  }
+
+  /** Pasa el saldo de cada cuenta a 31 de diciembre como saldo inicial del año siguiente. */
+  async function pasarSaldos() {
+    const a = S.anio.anio, sig = a + 1, fecha = a + '-12-31';
+    const filas = S.catalogo.cuentas.map(c => {
+      const s = Calc.saldoEnFecha(S.catalogo, S.anio, c.id, fecha);
+      return { c, real: s.real, estimado: s.estimado, pendientes: s.pendientes.length };
+    });
+    let siguiente;
+    try { siguiente = await Storage.leerAnio(sig); } catch (e) { alert('No se ha podido leer ' + sig + ': ' + e.message); return; }
+    if (!siguiente) { alert(`${sig} no existe.`); return; }
+    const pend = filas.reduce((n, f) => n + f.pendientes, 0);
+    const tabla = filas.map(f => `<tr><td>${esc(f.c.nombre)}</td><td class="num">${fmt(f.real)}</td><td class="num">${fmt(f.estimado)}</td><td class="num">${fmt(Number((siguiente.saldosIniciales || {})[f.c.id]) || 0)}</td></tr>`).join('');
+    abrirDialogo(`
+      <h2>Pasar saldos a 1 de enero de ${sig}</h2>
+      <table class="lista"><thead><tr><th>Cuenta</th><th class="num">Con lo pagado</th><th class="num">Estimado</th><th class="num">Ahora en ${sig}</th></tr></thead><tbody>${tabla}</tbody></table>
+      <p class="ayuda" style="margin:0"><b>Con lo pagado</b>: saldo a 31/12/${a} contando solo los pagos marcados como pagados (como en Tesorería).
+        <b>Estimado</b>: contando además los pagos previstos aún sin marcar (como en Simulación).${pend ? ` Quedan <b>${pend}</b> pagos sin marcar como pagados.` : ' Todos los pagos están marcados como pagados.'}</p>
+      <label>¿Qué saldos paso?<select name="cual">
+        <option value="real" ${pend ? '' : 'selected'}>Con lo pagado</option>
+        <option value="estimado" ${pend ? 'selected' : ''}>Estimado</option></select></label>
+      <div class="acciones">
+        <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
+        <button type="button" class="btn" data-accion="guardar">Pasar a ${sig}</button>
+      </div>`, {
+      guardar: async d => {
+        siguiente.saldosIniciales = siguiente.saldosIniciales || {};
+        filas.forEach(f => { siguiente.saldosIniciales[f.c.id] = d.cual === 'estimado' ? f.estimado : f.real; });
+        try {
+          await Storage.guardarAnio(siguiente);
+          estado(`Saldos pasados a 1 de enero de ${sig}`);
+        } catch (e) {
+          alert('No se han podido guardar los saldos en ' + sig + ': ' + e.message);
+          return false;
+        }
       }
     });
   }

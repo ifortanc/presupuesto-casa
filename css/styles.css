@@ -218,3 +218,7 @@ body.bloqueado > header, body.bloqueado > main, body.bloqueado .fab, body.bloque
 .btn-bloquear { background: transparent; border: 1px solid #475569; border-radius: 8px; color: #fff; padding: 3px 8px; cursor: pointer; font-size: 1rem; }
 .btn-bloquear:hover { background: #334155; }
 select[data-pin-min] { padding: 3px 6px; border: 1px solid #cbd5e1; border-radius: 6px; }
+table.anual th.fuera { color: #cbd5e1; }
+.panel h3 { margin: 14px 0 4px; font-size: 1rem; }
+label.en-linea { display: inline-flex; align-items: center; gap: 6px; }
+label.en-linea select { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 8px; }

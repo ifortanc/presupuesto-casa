@@ -44,6 +44,11 @@
     return (Number(c.importe) || 0) / (FRECUENCIAS[c.frecuencia].periodo || 1);
   }
 
+  /** Primer mes del año que se usa (1 = enero). Un año puede empezar a mitad, p. ej. 2026 solo con diciembre. */
+  const mesInicio = anio => Math.min(12, Math.max(1, Number(anio.mesInicio) || 1));
+  /** Número de meses que se usan en el año. */
+  const mesesActivos = anio => 13 - mesInicio(anio);
+
   function entrada(anio, id, m) {
     const v = anio.valores && anio.valores[id];
     return (v && v[m]) || {};
@@ -62,8 +67,14 @@
     const huchas = anio.huchasIniciales || {};
     let saldo = usaHucha(c) ? (Number(huchas[c.id]) || 0) : 0;
     const previsto = Number(c.importe) || 0;
+    const inicio = mesInicio(anio);
 
     for (let m = 1; m <= 12; m++) {
+      if (m < inicio) {
+        // Mes anterior al inicio del año: no existe.
+        meses.push({ fuera: true, esPago: false, manual: false, pausa: false, pagado: false, aportacion: 0, faltante: 0, pago: 0, mostrado: 0, coste: 0, salida: 0, hucha: saldo, pagadoImporte: 0 });
+        continue;
+      }
       const e = entrada(anio, c.id, m);
       const manual = e.real !== undefined && e.real !== null && e.real !== '';
       const real = manual ? Number(e.real) : null;
@@ -78,7 +89,11 @@
         continue;
       }
 
-      if (c.frecuencia === 'M' || c.frecuencia === 'V') {
+      if (anio.sinHuchas && usaHucha(c)) {
+        // Año sin huchas (p. ej. diciembre de 2026): solo cuentan los pagos que caen en el mes, por su importe completo.
+        const v = manual ? real : (esPago ? previsto : 0);
+        r.mostrado = r.coste = r.salida = r.pago = v;
+      } else if (c.frecuencia === 'M' || c.frecuencia === 'V') {
         const v = manual ? real : (c.frecuencia === 'V' ? 0 : previsto);
         r.mostrado = r.coste = r.salida = r.pago = v;
       } else if (c.frecuencia === 'MH') {
@@ -134,6 +149,7 @@
   function calcularIngreso(ing, anio, m) {
     const e = (anio.ingresosValores && anio.ingresosValores[ing.id] && anio.ingresosValores[ing.id][m]) || {};
     const manual = e.real !== undefined && e.real !== null && e.real !== '';
+    if (m < mesInicio(anio)) return { valor: 0, manual: false, toca: false };
     const toca = (ing.meses || []).includes(m);
     return { valor: manual ? Number(e.real) : (toca ? Number(ing.importe) || 0 : 0), manual, toca };
   }
@@ -163,8 +179,14 @@
       const res = calcularConcepto(c, anio);
       conceptos[c.id] = res;
       const k = cuentas.includes(c.cuentaId) ? c.cuentaId : '';
-      const activos = res.meses.filter(r => !r.pausa).length;
-      porCuenta[k].previsto += importeMensual(c) * activos / 12;
+      const activos = res.meses.filter(r => !r.pausa && !r.fuera).length;
+      if (anio.sinHuchas && usaHucha(c)) {
+        // Sin huchas: lo previsto son los pagos que caen en los meses del año.
+        const pagos = res.meses.filter(r => r.esPago && !r.pausa && !r.fuera).length;
+        porCuenta[k].previsto += (Number(c.importe) || 0) * pagos / mesesActivos(anio);
+      } else {
+        porCuenta[k].previsto += importeMensual(c) * activos / mesesActivos(anio);
+      }
       res.meses.forEach((r, i) => {
         porCuenta[k].gastos[i] += r.coste;
         porCuenta[k].salidas[i] += sim ? r.salida : (r.pagadoImporte || 0);
@@ -186,9 +208,9 @@
       for (let m = 1; m <= 12; m++) {
         const v = calcularIngreso(ing, anio, m).valor;
         porCuenta[k].ingresosReal[m - 1] += v;
-        anual += (ing.meses || []).includes(m) ? Number(ing.importe) || 0 : 0;
+        anual += (m >= mesInicio(anio) && (ing.meses || []).includes(m)) ? Number(ing.importe) || 0 : 0;
       }
-      porCuenta[k].ingresoMedio += anual / 12;
+      porCuenta[k].ingresoMedio += anual / mesesActivos(anio);
     });
 
     // Traspasos entre cuentas: restan en la de origen y suman en la de destino (Tesorería y Simulación).
@@ -207,7 +229,7 @@
         t.gastos[i] = r2(t.gastos[i]);
         t.salidas[i] = r2(t.salidas[i]);
         t.reservado[i] = r2(t.reservado[i]);
-        t.diferencia[i] = r2(t.ingresoMedio - t.gastos[i]);
+        t.diferencia[i] = i + 1 < mesInicio(anio) ? 0 : r2(t.ingresoMedio - t.gastos[i]);
         t.traspasos[i] = r2(t.traspasos[i]);
         saldo = r2(saldo + t.ingresosReal[i] - t.salidas[i] + t.traspasos[i]);
         t.saldo[i] = saldo;
@@ -231,7 +253,7 @@
     total.previsto = r2(total.previsto);
     for (let i = 0; i < 12; i++) {
       ['ingresosReal', 'gastos', 'salidas', 'reservado', 'saldo', 'saldoLibre'].forEach(f => { total[f][i] = r2(total[f][i]); });
-      total.diferencia[i] = r2(total.ingresoMedio - total.gastos[i]);
+      total.diferencia[i] = i + 1 < mesInicio(anio) ? 0 : r2(total.ingresoMedio - total.gastos[i]);
     }
 
     return { porCuenta, total, conceptos, pendientes };
@@ -294,6 +316,27 @@
     return { real: r2(real), estimado: r2(estimado), pendientes };
   }
 
+  /**
+   * Prepara el año anterior, que empieza en el mes indicado (p. ej. 2026 desde diciembre),
+   * con los conceptos e ingresos del año dado. Sin huchas: solo cuentan los pagos del mes.
+   */
+  function crearAnioAnterior(anio, inicio) {
+    const copia = JSON.parse(JSON.stringify(anio));
+    return {
+      anio: anio.anio - 1,
+      mesInicio: inicio,
+      sinHuchas: true,
+      saldosIniciales: {},
+      huchasIniciales: {},
+      conceptos: copia.conceptos,
+      ingresos: copia.ingresos,
+      valores: {},
+      ingresosValores: {},
+      extras: [],
+      transferencias: []
+    };
+  }
+
   /** Prepara el año siguiente a partir de uno ya calculado. */
   function crearAnioSiguiente(catalogo, anio) {
     const calc = calcularAnio(catalogo, anio);
@@ -320,6 +363,6 @@
   global.Calc = {
     MESES, MESES_CORTOS, FRECUENCIAS, r2, usaHucha, importeMensual, esMesPago, mesesHastaPago,
     calcularConcepto, calcularIngreso, calcularAnio, crearAnioSiguiente, fechaExtra, mesExtra, extrasDelAnio,
-    traspasosDelAnio, movimientosCuenta, saldoEnFecha
+    traspasosDelAnio, movimientosCuenta, saldoEnFecha, mesInicio, crearAnioAnterior
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -634,38 +634,59 @@
   function conceptosPorDia(m) {
     return [...S.anio.conceptos].sort(compararFecha(m, ordenDia === 'desc' ? -1 : 1));
   }
-  // Filtros de gastos: cuenta ('' todas, '__sin' sin asignar), frecuencia ('' todas, 'NM' no mensuales) e importes ('' todos, 'real', 'calc').
-  const F = Object.assign({ cuenta: '', frec: '', importe: '' }, JSON.parse(localStorage.getItem('ui:filtros') || '{}'));
-  const hayFiltros = () => !!(F.cuenta || F.frec || F.importe);
-  function ponerFiltro(k, v) {
-    F[k] = v;
-    localStorage.setItem('ui:filtros', JSON.stringify(F));
+  // Filtros (tipo Excel, varios valores a la vez; lista vacía = todos):
+  //   cuentas: ids de cuenta ('__sin' = sin asignar) · frecs: frecuencias ('NM' = no mensuales con hucha)
+  //   estados: 'extracto' (real, del extracto), 'mano' (real, a mano), 'calculado' (lo calcula la app), 'previsto' (importe conocido, aún sin pagar)
+  const ESTADOS = [['extracto', 'Real (de extracto)'], ['mano', 'Real (a mano)'], ['calculado', 'Calculado'], ['previsto', 'Previsto']];
+  const NINGUNO = '__ninguno'; // se han desmarcado todas las casillas: no pasa nada
+  const F = (() => {
+    let g = {};
+    try { g = JSON.parse(localStorage.getItem('ui:filtros2') || '{}'); } catch { g = {}; }
+    const l = v => Array.isArray(v) ? v : [];
+    return { cuentas: l(g.cuentas), frecs: l(g.frecs), estados: l(g.estados) };
+  })();
+  const hayFiltros = () => !!(F.cuentas.length || F.frecs.length || F.estados.length);
+  function guardarFiltros() {
+    localStorage.setItem('ui:filtros2', JSON.stringify(F));
     render();
   }
-  const pasaCuenta = id => !F.cuenta || (F.cuenta === '__sin' ? !cuenta(id) : id === F.cuenta);
+  const en = (lista, v) => !lista.length || lista.includes(v);
+  const pasaCuenta = id => en(F.cuentas, cuenta(id) ? id : '__sin');
+  const pasaFrec = c => !F.frecs.length || F.frecs.includes(c.frecuencia) || (F.frecs.includes('NM') && ['T', 'C', 'S', 'A'].includes(c.frecuencia));
   const esReal = e => !!e && e.real !== undefined && e.real !== null && e.real !== '';
   const esPagado = e => esReal(e) && !!e.pagado;
   const esConocido = e => esReal(e) && !e.pagado;
-  /** ¿Tiene el concepto algún importe que cumpla la condición (en el mes m, o en cualquiera si no se indica)? */
-  function tieneValor(c, m, cond = esReal) {
-    const v = S.anio.valores[c.id] || {};
-    return m ? cond(v[m]) : Object.values(v).some(cond);
-  }
+  /** Estado de un importe de un concepto en un mes, para el filtro. */
+  const estadoValor = e => esPagado(e) ? (e.banco ? 'extracto' : 'mano') : esConocido(e) ? 'previsto' : 'calculado';
+  const mesesValidos = m => m ? [m] : Array.from({ length: 12 }, (_, i) => i + 1).filter(x => x >= ini());
   function pasaConcepto(c, m) {
-    if (!pasaCuenta(c.cuentaId)) return false;
-    if (F.frec === 'NM' ? !['T', 'C', 'S', 'A'].includes(c.frecuencia) : F.frec && c.frecuencia !== F.frec) return false;
-    if (F.importe === 'real' && !tieneValor(c, m)) return false;
-    if (F.importe === 'conocido' && !tieneValor(c, m, esConocido)) return false;
-    if (F.importe === 'pagado' && !tieneValor(c, m, esPagado)) return false;
-    if (F.importe === 'calc' && tieneValor(c, m)) return false;
-    return true;
+    if (!pasaCuenta(c.cuentaId) || !pasaFrec(c)) return false;
+    if (!F.estados.length) return true;
+    const v = S.anio.valores[c.id] || {};
+    return mesesValidos(m).some(mm => F.estados.includes(estadoValor(v[mm])));
   }
-  // Los extras no tienen frecuencia; real es el extra marcado como ya pagado.
+  // Los extras no tienen frecuencia: con el filtro de frecuencia se ocultan.
   const estadoExtra = x => x.pagado ? 'pagado' : x.real ? 'conocido' : 'previsto';
-  const pasaExtra = x => pasaCuenta(x.cuentaId) && !F.frec && (!F.importe ||
-    (F.importe === 'real' && x.real) || (F.importe === 'calc' && !x.real) || F.importe === estadoExtra(x));
-  // Los ingresos solo se filtran por cuenta; con otros filtros se ocultan, porque el filtro es de gastos.
-  const pasaIngreso = ing => pasaCuenta(ing.cuentaId) && !F.frec && !F.importe;
+  const estadoFiltroExtra = x => x.pagado ? (x.banco ? 'extracto' : 'mano') : x.real ? 'previsto' : 'calculado';
+  const pasaExtra = x => pasaCuenta(x.cuentaId) && !F.frecs.length && en(F.estados, estadoFiltroExtra(x));
+  function estadoIngreso(ing, m) {
+    const e = (S.anio.ingresosValores[ing.id] || {})[m] || {};
+    const r = calcularIngreso(ing, S.anio, m);
+    return r.cobrado ? (e.banco ? 'extracto' : 'mano') : esReal(e) ? 'previsto' : 'calculado';
+  }
+  const pasaIngreso = (ing, m) => pasaCuenta(ing.cuentaId) && !F.frecs.length &&
+    (!F.estados.length || mesesValidos(m).some(mm => F.estados.includes(estadoIngreso(ing, mm))));
+  const estadoTraspaso = t => Calc.traspasoHecho(t) ? (t.banco ? 'extracto' : 'mano') : 'previsto';
+  /** Estado de un movimiento del diario (Tesorería y Simulación). */
+  function estadoMov(mv) {
+    if (mv.pagado) return mv.banco ? 'extracto' : 'mano';
+    const r = mv.ref || {};
+    if (r.tipo === 'concepto') return !/\(falta\)$/.test(mv.nombre) && esReal((S.anio.valores[r.id] || {})[r.mes]) ? 'previsto' : 'calculado';
+    if (r.tipo === 'ingreso') return esReal((S.anio.ingresosValores[r.id] || {})[r.mes]) ? 'previsto' : 'calculado';
+    if (r.tipo === 'extra') { const x = S.anio.extras.find(y => y.id === r.id); return x && x.real ? 'previsto' : 'calculado'; }
+    if (r.tipo === 'traspaso') return 'previsto';
+    return 'calculado'; // cargos de tarjeta aún no hechos
+  }
 
   /** Grupos a mostrar: por partida, o uno solo ordenado por fecha. Aplica los filtros (m = mes, en el móvil) y ordena por la fecha de mOrden. */
   function gruposVista(m, mOrden = m) {
@@ -673,18 +694,52 @@
     return g.map(([p, l, k]) => [p, l.filter(c => pasaConcepto(c, m)), k]).filter(([, l]) => l.length);
   }
 
+  // Desplegable de filtro abierto: se vuelve a abrir tras redibujar.
+  let filtroAbierto = null;
+  /** Desplegable con casillas, como el filtro de Excel. */
+  function multiFiltro(clave, titulo, opciones) {
+    const sel = F[clave], todos = !sel.length;
+    const marcado = v => todos || sel.includes(v);
+    const nombres = opciones.filter(([v]) => sel.includes(v)).map(([, t]) => t);
+    const resumen = todos ? 'Todos' : !nombres.length ? 'Ninguno' : nombres.length <= 2 ? nombres.join(', ') : `${nombres.length} seleccionados`;
+    return `<details class="multi ${todos ? '' : 'activo'}" data-multi-filtro="${clave}" ${filtroAbierto === clave ? 'open' : ''}>
+      <summary title="${esc(titulo)}: ${esc(resumen)}"><span class="multi-tit">${esc(titulo)}:</span> ${esc(resumen)}</summary>
+      <div class="multi-menu">
+        <label class="multi-todo"><input type="checkbox" data-multi="${clave}" value="__todo" ${todos ? 'checked' : ''}> (Seleccionar todo)</label>
+        ${opciones.map(([v, t]) => `<label><input type="checkbox" data-multi="${clave}" value="${esc(v)}" ${marcado(v) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}
+      </div></details>`;
+  }
+  /** Marca o desmarca una casilla de un filtro. */
+  function cambiarMulti(clave, valor, marcado) {
+    const opciones = opcionesFiltro()[clave].map(([v]) => v);
+    if (valor === '__todo') F[clave] = marcado ? [] : [NINGUNO];
+    else {
+      let sel = F[clave].length ? F[clave].filter(v => v !== NINGUNO) : opciones.slice();
+      sel = marcado ? sel.concat([valor]) : sel.filter(v => v !== valor);
+      sel = opciones.filter(v => sel.includes(v));
+      F[clave] = sel.length === opciones.length ? [] : sel.length ? sel : [NINGUNO];
+    }
+    filtroAbierto = clave;
+    guardarFiltros();
+  }
+  function opcionesFiltro() {
+    return {
+      cuentas: S.catalogo.cuentas.map(c => [c.id, c.nombre]).concat([['__sin', 'Sin asignar']]),
+      frecs: [['NM', 'No mensuales (con hucha)']].concat(Object.entries(FRECUENCIAS).map(([k, f]) => [k, f.nombre])),
+      estados: ESTADOS
+    };
+  }
+
   /** Barra de filtros. */
   function htmlFiltros(m) {
-    const opc = (val, txt, actual) => `<option value="${esc(val)}" ${val === actual ? 'selected' : ''}>${esc(txt)}</option>`;
-    const cuentas = [opc('', 'Todas las cuentas', F.cuenta)].concat(S.catalogo.cuentas.map(c => opc(c.id, c.nombre, F.cuenta)), [opc('__sin', 'Sin asignar', F.cuenta)]).join('');
-    const frecs = [opc('', 'Todas las frecuencias', F.frec), opc('NM', 'No mensuales (con hucha)', F.frec)].concat(Object.entries(FRECUENCIAS).map(([k, f]) => opc(k, f.nombre, F.frec))).join('');
-    const imps = [opc('', 'Reales y calculados', F.importe), opc('real', 'Escritos a mano (conocidos o pagados)', F.importe), opc('conocido', 'Conocidos (aún sin pagar)', F.importe), opc('pagado', 'Pagados', F.importe), opc('calc', 'Solo calculados (previstos)', F.importe)].join('');
-    const n = S.anio.conceptos.filter(c => pasaConcepto(c, m)).length;
+    const o = opcionesFiltro();
+    const diario = S.tab === 'meses' && S.vista !== 'presupuesto';
+    const cuantos = diario ? `${filasDiario().filter(mv => !m || Number(mv.fecha.slice(5, 7)) === m).length} movimientos` : `${S.anio.conceptos.filter(c => pasaConcepto(c, m)).length} de ${S.anio.conceptos.length} conceptos`;
     return `<div class="filtros ${hayFiltros() ? 'activos' : ''}"><span class="etq-filtro">Filtrar:</span>
-      <select data-filtro="cuenta" aria-label="Cuenta">${cuentas}</select>
-      <select data-filtro="frec" aria-label="Frecuencia">${frecs}</select>
-      <select data-filtro="importe" aria-label="Importes">${imps}</select>
-      ${hayFiltros() ? `<span class="cuantos-filtro">${n} de ${S.anio.conceptos.length} conceptos</span><button type="button" class="btn sec" data-quitar-filtros>Quitar filtros</button>` : ''}</div>`;
+      ${multiFiltro('cuentas', 'Bancos', o.cuentas)}
+      ${multiFiltro('frecs', 'Frecuencias', o.frecs)}
+      ${multiFiltro('estados', 'Estado', o.estados)}
+      ${hayFiltros() ? `<span class="cuantos-filtro">${cuantos}</span><button type="button" class="btn sec" data-quitar-filtros>Quitar filtros</button>` : ''}</div>`;
   }
   const thDia = (cl = '', conMes = false) => `<th class="ordenable ${cl}" data-ordenar-dia title="Pulsa para ordenar por fecha (orden actual: ${
     ordenDia === 'asc' ? 'de la más antigua a la más reciente' : ordenDia === 'desc' ? 'de la más reciente a la más antigua' : 'por partida y, dentro de cada una, por fecha'})${conMes ? '. En el desplegable eliges de qué mes es la fecha: la real si ya se ha pagado, la prevista si no' : ''}">${conMes ? 'Fecha' : 'Día'} ${ordenDia === 'asc' ? '▲' : ordenDia === 'desc' ? '▼' : '⇅'}${
@@ -813,8 +868,6 @@
   function filasDiario() {
     const sim = S.vista === 'simulacion';
     const conc = Object.fromEntries(S.anio.conceptos.map(c => [c.id, c]));
-    const ext = Object.fromEntries(S.anio.extras.map(x => [x.id, x]));
-    const ing = Object.fromEntries(S.anio.ingresos.map(g => [g.id, g]));
     const real = {}, est = {};
     S.catalogo.cuentas.forEach(c => { real[c.id] = est[c.id] = Number(S.anio.saldosIniciales[c.id]) || 0; });
     // Los saldos se calculan con todos los movimientos, y después se filtra.
@@ -823,12 +876,10 @@
       est[mv.cuentaId] = mv.saldoEstimado;
       return Object.assign({ real: Object.assign({}, real), est: Object.assign({}, est) }, mv);
     }).filter(mv => {
-      if (!pasaCuenta(mv.cuentaId)) return false;
+      if (!pasaCuenta(mv.cuentaId) || !en(F.estados, estadoMov(mv))) return false;
       const r = mv.ref || {};
-      if (r.tipo === 'concepto') return !conc[r.id] || pasaConcepto(conc[r.id], r.mes);
-      if (r.tipo === 'extra') return !ext[r.id] || pasaExtra(ext[r.id]);
-      if (r.tipo === 'ingreso') return !ing[r.id] || pasaIngreso(ing[r.id]);
-      return !F.frec && !F.importe;
+      if (r.tipo === 'concepto') return !conc[r.id] || pasaFrec(conc[r.id]);
+      return !F.frecs.length; // extras, ingresos, traspasos y cargos no tienen frecuencia
     });
   }
   /** Cuentas con columna de saldo en el diario: las que tienen saldo o movimientos (con el filtro de cuenta, solo esa). */
@@ -880,7 +931,7 @@
         html.push(`<tr class="grupo mes-diario" data-mes-diario="${m}"><td colspan="5">${MESES[m - 1]} ${S.anio.anio}<span class="tot-mes">Entradas ${fmt(ent)} € · Salidas ${fmt(sal)} €</span></td><td colspan="${nCols - 5}"></td></tr>`);
       }
       const [attrs, esSim] = refDiario(mv);
-      const prev = !mv.pagado ? '<span class="etq">previsto</span>' : '';
+      const prev = !mv.pagado ? `<span class="etq">${estadoMov(mv)}</span>` : '';
       html.push(`<tr class="${attrs ? 'clic' : ''} ${esSim ? 'sim' : ''} ${mv.pagado ? '' : 'previsto'}" data-cuenta="${mv.cuentaId}" ${attrs}>
         <td class="num fecha ${mv.banco ? 'real' : ''}" title="${mv.banco ? 'Fecha real (banco)' : mv.pagado ? 'Hecho' : 'Fecha prevista'}">${ddmm(mv.fecha)}</td>
         <td class="col-concepto" title="${esc(nombreDiario(mv))}">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}${prev}</td>
@@ -914,7 +965,7 @@
     };
 
     // Ingresos
-    const ingresos = S.anio.ingresos.filter(pasaIngreso);
+    const ingresos = S.anio.ingresos.filter(g => pasaIngreso(g));
     if (ingresos.length) {
       const serie = Array(12).fill(0);
       const fs = ingresos.map(ing => {
@@ -958,7 +1009,7 @@
     });
 
     // Extras
-    const extras = extrasAnio().filter(pasaExtra);
+    const extras = extrasAnio().filter(x => pasaExtra(x));
     if (extras.length) {
       const serie = Array(12).fill(0);
       const fs = extras.map(x => {
@@ -973,8 +1024,8 @@
     }
 
     // Traspasos entre cuentas: no son gasto, mueven dinero de una cuenta a otra. En Presupuesto se ven todos (y se marcan como hechos).
-    const traspasos = Calc.traspasosDelAnio(S.anio).filter(t => pasaCuenta(t.origen) || pasaCuenta(t.destino)).sort((a, b) => a.fecha.localeCompare(b.fecha));
-    if (traspasos.length && !F.frec && !F.importe) {
+    const traspasos = Calc.traspasosDelAnio(S.anio).filter(t => (pasaCuenta(t.origen) || pasaCuenta(t.destino)) && en(F.estados, estadoTraspaso(t))).sort((a, b) => a.fecha.localeCompare(b.fecha));
+    if (traspasos.length && !F.frecs.length) {
       const serie = Array(12).fill(0);
       const fs = traspasos.map(t => {
         const mt = Number(t.fecha.slice(5, 7));
@@ -989,7 +1040,7 @@
     // Cargos de las tarjetas en la cuenta que las paga (se calculan solos).
     const cargos = pres ? [] : S.catalogo.cuentas.filter(Calc.esTarjeta).filter(cu => pasaCuenta(cu.id) || pasaCuenta(cu.pagaDesde))
       .flatMap(cu => Calc.cargosTarjeta(S.catalogo, S.anio, cu.id, sim).map(l => Object.assign({ cu }, l)));
-    if (cargos.length && !F.frec && !F.importe) {
+    if (cargos.length && !F.frecs.length && en(F.estados, 'calculado')) {
       const serie = Array(12).fill(0);
       const fs = cargos.map(l => {
         const vale = sim || l.realizado; // en Tesorería solo los cargos que ya ha hecho el banco
@@ -1021,7 +1072,7 @@
     }).join('');
 
     // Ingresos del mes: en Tesorería, solo los ya cobrados.
-    const ingresos = S.anio.ingresos.filter(pasaIngreso).map(ing => {
+    const ingresos = S.anio.ingresos.filter(g => pasaIngreso(g, m)).map(ing => {
       const r = calcularIngreso(ing, S.anio, m);
       if (!r.valor || (!pres && !sim && !r.cobrado)) return '';
       const fi = fechaIngreso(ing, m);
@@ -1055,7 +1106,7 @@
       const movs = filasDiario().filter(mv => Number(mv.fecha.slice(5, 7)) === m).map(mv => {
         const [attrs, esSim] = refDiario(mv);
         const sub = [ddmm(mv.fecha) + (mv.banco ? ' (banco)' : ''), mv.ref && mv.ref.tipo === 'traspaso' ? nombreCuenta(mv.origen) + ' → ' + nombreCuenta(mv.destino) : nombreCuenta(mv.cuentaId)];
-        if (!mv.pagado) sub.push('previsto');
+        if (!mv.pagado) sub.push(estadoMov(mv));
         return `<div class="item ${mv.pagado ? '' : 'previsto'}" ${attrs}><div class="nom">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${esSim ? 'sim' : ''}"><span class="${mv.importe > 0 ? 'entrada' : ''}">${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)} €</span><div class="saldo-mov ${saldoNeg(mv, mv.saldoEstimado) ? 'neg' : ''}">${esc(nombreCuenta(mv.cuentaId))}: ${fmt(mv.saldoEstimado)} €</div></div></div>`;
       }).join('');
       return `<div class="movil">
@@ -1952,7 +2003,7 @@
       }
       if (q('[data-anadir-traspaso]')) return anadirTraspaso();
       if ((el = q('[data-editar-traspaso]'))) { e.preventDefault(); return dlgTraspaso(el.dataset.editarTraspaso); }
-      if (q('[data-quitar-filtros]')) { F.cuenta = F.frec = F.importe = ''; return ponerFiltro('cuenta', ''); }
+      if (q('[data-quitar-filtros]')) { F.cuentas = []; F.frecs = []; F.estados = []; filtroAbierto = null; return guardarFiltros(); }
       if ((el = q('[data-plegar]'))) return alternarPlegado(el.dataset.plegar);
       if ((el = q('[data-editar-concepto]'))) { e.preventDefault(); return dlgConcepto(el.dataset.editarConcepto); }
       if ((el = q('[data-editar-extra]'))) { e.preventDefault(); return dlgExtra(el.dataset.editarExtra); }
@@ -1984,6 +2035,19 @@
       if (q('[data-exportar]')) return exportar();
       if (q('[data-reset]')) return reset();
     });
+    // Filtros con casillas: solo uno abierto a la vez; se cierran al pulsar fuera.
+    main.addEventListener('toggle', e => {
+      if (!e.target.matches || !e.target.matches('details[data-multi-filtro]')) return;
+      if (e.target.open) {
+        filtroAbierto = e.target.dataset.multiFiltro;
+        document.querySelectorAll('details[data-multi-filtro][open]').forEach(d => { if (d !== e.target) d.open = false; });
+      } else if (filtroAbierto === e.target.dataset.multiFiltro) filtroAbierto = null;
+    }, true);
+    document.addEventListener('click', e => {
+      if (e.target.closest('details[data-multi-filtro]')) return;
+      document.querySelectorAll('details[data-multi-filtro][open]').forEach(d => { d.open = false; });
+      filtroAbierto = null;
+    });
     document.addEventListener('visibilitychange', comprobarCambios);
     window.addEventListener('focus', comprobarCambios);
     main.addEventListener('input', e => { if (e.target.matches('[data-tr]')) actualizarTraspaso(); });
@@ -1992,7 +2056,7 @@
       if (e.target.matches('[data-importar-anios]')) importarAnios(e.target.files[0]);
       if (e.target.matches('[data-banco-archivo]')) leerArchivoBanco(e.target.files[0]);
       if (e.target.matches('[data-mes-dia]')) { mesDia = Number(e.target.value); render(); }
-      if (e.target.matches('[data-filtro]')) ponerFiltro(e.target.dataset.filtro, e.target.value);
+      if (e.target.matches('[data-multi]')) cambiarMulti(e.target.dataset.multi, e.target.value, e.target.checked);
       if (e.target.matches('[data-tr]')) actualizarTraspaso();
       if (e.target.matches('[data-pin-min]')) { Bloqueo.minutos = Number(e.target.value); estado('Bloqueo tras ' + e.target.value + ' min sin usar'); }
     });

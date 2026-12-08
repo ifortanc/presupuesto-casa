@@ -282,3 +282,16 @@ table.lista-diario td.saldo.rojo { background: var(--rojo-fondo) !important; col
 .movil .item.previsto .nom { font-style: italic; color: #64748b; }
 .movil .saldo-mov { font-size: .75rem; color: var(--suave); font-weight: 500; }
 .movil .saldo-mov.neg { color: var(--rojo); font-weight: 700; }
+
+/* Filtros con casillas (como el filtro de Excel). */
+.multi { position: relative; font-size: .85rem; }
+.multi > summary { list-style: none; cursor: pointer; padding: 5px 26px 5px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis; position: relative; }
+.multi > summary::-webkit-details-marker { display: none; }
+.multi > summary::after { content: '▾'; position: absolute; right: 9px; top: 50%; transform: translateY(-50%); color: var(--suave); }
+.multi .multi-tit { color: var(--suave); }
+.multi.activo > summary { border-color: var(--acento); background: #eff6ff; }
+.multi-menu { position: absolute; z-index: 50; top: calc(100% + 4px); left: 0; min-width: 230px; max-height: 320px; overflow: auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 8px 24px rgba(15,23,42,.15); padding: 6px 0; }
+.multi-menu label { display: flex; align-items: center; gap: 8px; padding: 6px 12px; cursor: pointer; white-space: nowrap; }
+.multi-menu label:hover { background: #f1f5f9; }
+.multi-menu .multi-todo { border-bottom: 1px solid var(--linea); margin-bottom: 4px; font-weight: 600; }
+.multi-menu input { width: 16px; height: 16px; margin: 0; }

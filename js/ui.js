@@ -782,6 +782,9 @@
     return partes.join('\n');
   }
 
+  /** Pagado en parte: el verde ocupa la parte pagada de lo previsto. */
+  const estiloParcial = r => r.pendiente ? ` style="--pct:${Math.round(100 * (r.pagadoImporte || 0) / ((r.pagadoImporte || 0) + r.pendiente))}%"` : '';
+
   function claseCelda(c, r, valor, m) {
     const cl = ['num', 'celda'];
     if (m && simul('valores', c.id, m)) cl.push('sim');
@@ -1012,7 +1015,7 @@
           const cuenta = pres ? r.coste : v;
           tot += cuenta;
           serie[i] += cuenta;
-          return `<td class="${claseCelda(c, r, v, i + 1)}" data-concepto="${c.id}" data-mes="${i + 1}" title="${esc(tituloCelda(c, r, i + 1))}">${r.pausa ? 'pausa' : fmtCelda(v)}</td>`;
+          return `<td class="${claseCelda(c, r, v, i + 1)}"${estiloParcial(r)} data-concepto="${c.id}" data-mes="${i + 1}" title="${esc(tituloCelda(c, r, i + 1))}">${r.pausa ? 'pausa' : fmtCelda(v)}</td>`;
         }).join('');
         const etiquetas = (simul('conceptos', c.id) || simul('huchasIniciales', c.id) ? ETQ_SIM : '') + (c.pendiente ? '<span class="etq pend">pendiente</span>' : '') + (conHucha(c) ? `<span class="etq" title="Hucha a final de año">🐷 ${fmt(res.huchaFinal)}</span>` : '');
         return `<tr><td class="col-concepto"><a href="#" data-editar-concepto="${c.id}">${esc(c.nombre)}</a>${etiquetas}</td><td class="partida" title="${esc(c.partida || '')}">${esc(c.partida || '')}</td><td class="num fecha" title="Día de cargo">${c.dia || ''}</td><td><span class="punto" style="background:${colorCuenta(c.cuentaId)}"></span>${esc(nombreCuenta(c.cuentaId))}</td><td title="${esc(FRECUENCIAS[c.frecuencia].nombre)}">${c.frecuencia}${['T', 'C', 'S', 'A'].includes(c.frecuencia) ? ' · ' + MESES_CORTOS[(c.mesPago || 1) - 1] : ''}</td>${htmlImporteMensual(c)}${celdas}<td class="num">${fmt(tot)}</td></tr>`;
@@ -1103,7 +1106,7 @@
         else if (conHucha(c) && !r.esPago) sub.push(`aparta para ${MESES_CORTOS[((c.mesPago || 1) - 1)]} · hucha ${fmt(r.hucha)} €`);
         else if (conHucha(c) && r.esPago && c.frecuencia !== 'MH') sub.push(`mes de pago · cubierto con la hucha ${fmt(r.cubierto)} €`);
         if (c.pendiente) sub.push('⚠ pendiente');
-        return `<div class="item" data-concepto="${c.id}" data-mes="${m}"><div class="nom">${esc(c.nombre)}${simul('conceptos', c.id) ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${claseCelda(c, r, v, m).replace('num celda', '')}">${r.pausa ? '—' : fmt(v) + ' €'}</div></div>`;
+        return `<div class="item" data-concepto="${c.id}" data-mes="${m}"><div class="nom">${esc(c.nombre)}${simul('conceptos', c.id) ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${claseCelda(c, r, v, m).replace('num celda', '')}"${estiloParcial(r)}>${r.pausa ? '—' : fmt(v) + ' €'}</div></div>`;
       }).join('');
       return items ? `<div class="lista-grupo"><h4>${esc(partida)}</h4>${items}</div>` : '';
     }).join('');

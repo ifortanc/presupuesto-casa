@@ -115,7 +115,7 @@ td.pago { box-shadow: inset 0 0 0 1px #86efac; }
 .manual { background: var(--manual) !important; }
 .pagado { background: var(--pagado) !important; font-weight: 600; }
 td.pagado::before, .imp.pagado::before { content: "✓ "; color: #047857; }
-td.parcial { background: linear-gradient(90deg, var(--pagado) 55%, #dbeafe 55%) !important; }
+td.parcial, .imp.parcial { background: linear-gradient(90deg, var(--pagado) var(--pct, 55%), #dbeafe var(--pct, 55%)) !important; }
 .pausa { color: #94a3b8; background: repeating-linear-gradient(45deg, #f8fafc, #f8fafc 4px, #eef2f7 4px, #eef2f7 8px) !important; }
 .rojo { background: var(--rojo-fondo) !important; color: var(--rojo); font-weight: 700; }
 .neg { color: var(--rojo); }

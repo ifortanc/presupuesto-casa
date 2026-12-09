@@ -500,6 +500,7 @@
       ];
     }
     return [
+      ...(t.reservado && t.reservado.some(Boolean) ? [['🐷 Apartado en huchas', t.reservado, false]] : []),
       ['Entradas', t.ingresosReal, false],
       [S.vista === 'simulacion' ? 'Pagos previstos' : 'Pagos realizados', t.salidas, false],
       [S.vista === 'simulacion' ? 'Saldo previsto' : 'Saldo libre', t.saldoLibre, true]
@@ -658,9 +659,10 @@
     let g = {};
     try { g = JSON.parse(localStorage.getItem('ui:filtros2') || '{}'); } catch { g = {}; }
     const l = v => Array.isArray(v) ? v : [];
-    return { cuentas: l(g.cuentas), frecs: l(g.frecs), estados: l(g.estados) };
+    return { cuentas: l(g.cuentas), frecs: l(g.frecs), estados: l(g.estados), tipos: l(g.tipos) };
   })();
-  const hayFiltros = () => !!(F.cuentas.length || F.frecs.length || F.estados.length);
+  const hayFiltros = () => !!(F.cuentas.length || F.frecs.length || F.estados.length || (enDiario() && F.tipos.length));
+  const enDiario = () => S.tab === 'meses' && S.vista !== 'presupuesto';
   function guardarFiltros() {
     localStorage.setItem('ui:filtros2', JSON.stringify(F));
     render();
@@ -741,7 +743,8 @@
     return {
       cuentas: S.catalogo.cuentas.map(c => [c.id, c.nombre]).concat([['__sin', 'Sin asignar']]),
       frecs: [['NM', 'No mensuales (con hucha)']].concat(Object.entries(FRECUENCIAS).map(([k, f]) => [k, f.nombre])),
-      estados: ESTADOS
+      estados: ESTADOS,
+      tipos: [['pagos', 'Pagos y cobros'], ['hucha', 'Apartado en hucha']]
     };
   }
 
@@ -754,6 +757,7 @@
       ${multiFiltro('cuentas', 'Bancos', o.cuentas)}
       ${multiFiltro('frecs', 'Frecuencias', o.frecs)}
       ${multiFiltro('estados', 'Estado', o.estados)}
+      ${diario ? multiFiltro('tipos', 'Tipo', o.tipos) : ''}
       ${hayFiltros() ? `<span class="cuantos-filtro">${cuantos}</span><button type="button" class="btn sec" data-quitar-filtros>Quitar filtros</button>` : ''}</div>`;
   }
   const thDia = (cl = '', conMes = false) => `<th class="ordenable ${cl}" data-ordenar-dia title="Pulsa para ordenar por fecha (orden actual: ${
@@ -860,7 +864,13 @@
       const t = S.calc.porCuenta[id];
       const tarjeta = Calc.esTarjeta(cuenta(id)); // en una tarjeta el saldo negativo es lo que se debe: no es un aviso
       return `<tr><td class="col-concepto">${punto(id)}<b>${esc(nombreCuenta(id))}</b>${tarjeta ? ' <span class="etq">debe</span>' : ''}</td><td></td><td></td><td class="num">${fmt(Number(S.anio.saldosIniciales[id]) || 0)}</td><td></td><td></td>${
-        t.saldoLibre.map((v, i) => fuera(i) ? '<td></td>' : `<td class="num ${v < 0 && !tarjeta ? 'rojo' : ''}">${fmt(v)}</td>`).join('')}<td class="num ${t.saldoLibre[11] < 0 && !tarjeta ? 'neg' : ''}">${fmt(t.saldoLibre[11])}</td></tr>`;
+        t.saldoLibre.map((v, i) => fuera(i) ? '<td></td>' : `<td class="num ${v < 0 && !tarjeta ? 'rojo' : !tarjeta && v < t.reservado[i] - 0.005 ? 'ambar' : ''}" ${t.reservado[i] ? `title="Apartado en huchas: ${fmt(t.reservado[i])} €"` : ''}>${fmt(v)}</td>`).join('')}<td class="num ${t.saldoLibre[11] < 0 && !tarjeta ? 'neg' : ''}">${fmt(t.saldoLibre[11])}</td></tr>`;
+    });
+    // Lo apartado en huchas en cada banco: no es un gasto, pero tiene que seguir en la cuenta hasta el pago.
+    ids.filter(id => id !== '' && S.calc.porCuenta[id].reservado.some(Boolean)).forEach(id => {
+      const t = S.calc.porCuenta[id];
+      filas.push(`<tr class="fila-hucha"><td class="col-concepto">🐷 Apartado en huchas · ${esc(nombreCuenta(id))}</td><td></td><td></td><td class="num">${fmt(Calc.r2(S.catalogo.cuentas.length && Calc.movimientosHucha(S.catalogo, S.anio).iniciales[id] || 0))}</td><td></td><td></td>${
+        t.reservado.map((v, i) => fuera(i) ? '<td></td>' : `<td class="num">${fmt(v)}</td>`).join('')}<td class="num">${fmt(t.reservado[11])}</td></tr>`);
     });
     [['Entradas', T.ingresosReal, false, false], [sim ? 'Pagos previstos' : 'Pagos realizados', T.salidas, false, false], [sim ? 'Saldo previsto total' : 'Saldo libre total', T.saldoLibre, true, true]].forEach(([etq, serie, esSaldo, alerta]) => {
       const fin = esSaldo ? serie[11] : sum(serie);
@@ -886,17 +896,23 @@
   function filasDiario() {
     const sim = S.vista === 'simulacion';
     const conc = Object.fromEntries(S.anio.conceptos.map(c => [c.id, c]));
-    const real = {}, est = {};
-    S.catalogo.cuentas.forEach(c => { real[c.id] = est[c.id] = Number(S.anio.saldosIniciales[c.id]) || 0; });
+    const real = {}, est = {}, res = {};
+    const h = Calc.movimientosHucha(S.catalogo, S.anio);
+    S.catalogo.cuentas.forEach(c => { real[c.id] = est[c.id] = Number(S.anio.saldosIniciales[c.id]) || 0; res[c.id] = h.iniciales[c.id] || 0; });
+    // Lo apartado en huchas va en el mismo orden de fecha (detrás de los movimientos de ese día), pero no cambia el saldo:
+    // solo lleva la cuenta de lo que tiene que seguir en el banco (res).
+    const todos = Calc.diario(S.catalogo, S.anio, { simulacion: sim, conPrevistos: !sim }).concat(h.filas)
+      .sort((x, y) => x.fecha.localeCompare(y.fecha) || (x.hucha ? 1 : 0) - (y.hucha ? 1 : 0));
     // Los saldos se calculan con todos los movimientos, y después se filtra.
-    return Calc.diario(S.catalogo, S.anio, { simulacion: sim, conPrevistos: !sim }).map(mv => {
-      real[mv.cuentaId] = mv.saldoReal;
-      est[mv.cuentaId] = mv.saldoEstimado;
-      return Object.assign({ real: Object.assign({}, real), est: Object.assign({}, est) }, mv);
+    return todos.map(mv => {
+      if (mv.hucha) res[mv.cuentaId] = Calc.r2((res[mv.cuentaId] || 0) + mv.importe);
+      else { real[mv.cuentaId] = mv.saldoReal; est[mv.cuentaId] = mv.saldoEstimado; }
+      return Object.assign({ real: Object.assign({}, real), est: Object.assign({}, est), res: Object.assign({}, res) }, mv);
     }).filter(mv => {
-      if (!pasaCuenta(mv.cuentaId) || !en(F.estados, estadoMov(mv))) return false;
+      if (!pasaCuenta(mv.cuentaId) || !en(F.tipos, mv.hucha ? 'hucha' : 'pagos')) return false;
+      if (!mv.hucha && !en(F.estados, estadoMov(mv))) return false; // lo apartado no es un pago: no tiene estado
       const r = mv.ref || {};
-      if (r.tipo === 'concepto') return !conc[r.id] || pasaFrec(conc[r.id]);
+      if (r.tipo === 'concepto' || r.tipo === 'hucha') return !conc[r.id] || pasaFrec(conc[r.id]);
       return !F.frecs.length; // extras, ingresos, traspasos y cargos no tienen frecuencia
     });
   }
@@ -907,7 +923,7 @@
   /** Atributos para abrir el diálogo del dato de un movimiento, y si está cambiado en la simulación. */
   function refDiario(mv) {
     const r = mv.ref || {};
-    if (r.tipo === 'concepto') return [`data-concepto="${r.id}" data-mes="${r.mes}"`, simul('valores', r.id, r.mes) || simul('conceptos', r.id)];
+    if (r.tipo === 'concepto' || r.tipo === 'hucha') return [`data-concepto="${r.id}" data-mes="${r.mes}"`, simul('valores', r.id, r.mes) || simul('conceptos', r.id)];
     if (r.tipo === 'ingreso') return [`data-ingreso="${r.id}" data-mes="${r.mes}"`, simul('ingresosValores', r.id, r.mes) || simul('ingresos', r.id)];
     if (r.tipo === 'extra') return [`data-editar-extra="${r.id}"`, simul('extras', r.id)];
     if (r.tipo === 'traspaso') return [`data-editar-traspaso="${r.id}"`, simul('transferencias', r.id)];
@@ -935,7 +951,9 @@
       const vacia = tipo === 'real' && !mv.pagado; // en lo previsto no ha cambiado nada real
       const v = mv[tipo][c.id];
       const propia = c.id === mv.cuentaId || (mv.ref && mv.ref.tipo === 'traspaso' && (c.id === mv.origen || c.id === mv.destino));
-      return `<td class="num saldo ${primera ? 'ini-grupo' : ''} ${propia ? 'propia' : ''} ${!vacia && saldoNeg(mv, v, c.id) ? 'rojo' : ''}">${vacia ? '' : fmt(v)}</td>`;
+      const ap = (mv.res || {})[c.id] || 0;
+      const ambar = !vacia && !saldoNeg(mv, v, c.id) && !Calc.esTarjeta(c) && ap > 0 && v < ap - 0.005; // hay saldo, pero no llega a lo apartado
+      return `<td class="num saldo ${primera ? 'ini-grupo' : ''} ${propia ? 'propia' : ''} ${!vacia && saldoNeg(mv, v, c.id) ? 'rojo' : ambar ? 'ambar' : ''}" title="${esc(c.nombre)}: saldo ${fmt(v)} € · apartado en huchas ${fmt(ap)} €${ambar ? ' · no llega a lo apartado' : ''}">${vacia ? '' : fmt(v)}</td>`;
     };
     const html = [];
     let mesAct = 0;
@@ -943,19 +961,20 @@
       const m = Number(mv.fecha.slice(5, 7));
       if (m !== mesAct) {
         mesAct = m;
-        const delMes = filas.filter(x => Number(x.fecha.slice(5, 7)) === m);
+        const delMes = filas.filter(x => !x.hucha && Number(x.fecha.slice(5, 7)) === m);
         const ent = Calc.r2(delMes.filter(x => x.importe > 0).reduce((t, x) => t + x.importe, 0));
         const sal = Calc.r2(delMes.filter(x => x.importe < 0).reduce((t, x) => t - x.importe, 0));
         html.push(`<tr class="grupo mes-diario" data-mes-diario="${m}"><td colspan="5">${MESES[m - 1]} ${S.anio.anio}<span class="tot-mes">Entradas ${fmt(ent)} € · Salidas ${fmt(sal)} €</span></td><td colspan="${nCols - 5}"></td></tr>`);
       }
       const [attrs, esSim] = refDiario(mv);
-      const prev = !mv.pagado ? `<span class="etq">${estadoMov(mv)}</span>` : '';
-      html.push(`<tr class="${attrs ? 'clic' : ''} ${esSim ? 'sim' : ''} ${mv.pagado ? '' : 'previsto'}" data-cuenta="${mv.cuentaId}" ${attrs}>
-        <td class="num fecha ${mv.banco ? 'real' : ''}" title="${mv.banco ? 'Fecha real (banco)' : mv.pagado ? 'Hecho' : 'Fecha prevista'}">${ddmm(mv.fecha)}</td>
+      const prev = mv.hucha ? '<span class="etq hucha">hucha</span>' : !mv.pagado ? `<span class="etq">${estadoMov(mv)}</span>` : '';
+      html.push(`<tr class="${attrs ? 'clic' : ''} ${esSim ? 'sim' : ''} ${mv.hucha ? 'fila-hucha' : mv.pagado ? '' : 'previsto'}" data-cuenta="${mv.cuentaId}" ${attrs}>
+        <td class="num fecha ${mv.banco ? 'real' : ''}" title="${mv.hucha ? 'Apartado en la hucha: no sale del banco' : mv.banco ? 'Fecha real (banco)' : mv.pagado ? 'Hecho' : 'Fecha prevista'}">${ddmm(mv.fecha)}</td>
         <td class="col-concepto" title="${esc(nombreDiario(mv))}">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}${prev}</td>
         <td class="partida" title="${esc(mv.partida || '')}">${esc(mv.partida || '')}</td>
         <td>${cuentaDiario(mv)}</td>
-        <td class="num ${mv.importe > 0 ? 'entrada' : ''}">${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)}</td>
+        ${mv.hucha ? `<td class="num importe-hucha" title="No cambia el saldo: es lo que ${mv.importe > 0 ? 'se aparta' : 'se usa de la hucha'}">🐷 ${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)}</td>`
+          : `<td class="num ${mv.importe > 0 ? 'entrada' : ''}">${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)}</td>`}
         ${grupos.map(([tipo]) => cs.map((c, i) => celdaSaldo(mv, tipo, c, i === 0)).join('')).join('')}</tr>`);
     });
     const cabBanco = c => `<th class="num banco" title="${esc(c.nombre)}"><span class="punto" style="background:${colorCuenta(c.id)}"></span>${esc(c.nombre)}</th>`;
@@ -966,8 +985,8 @@
         <thead><tr class="cab1"><th class="num" rowspan="2">Fecha</th><th class="izq" rowspan="2">Concepto</th><th class="izq" rowspan="2">Partida</th><th class="izq" rowspan="2">Cuenta</th><th class="num" rowspan="2">Importe</th>${grupos.map(([, t]) => `<th class="grupo-saldo ini-grupo" colspan="${cs.length}">${t}</th>`).join('')}</tr>
         <tr class="cab2">${grupos.map(() => cs.map((c, i) => cabBanco(c).replace('class="num banco"', `class="num banco ${i === 0 ? 'ini-grupo' : ''}"`)).join('')).join('')}</tr></thead>
         <tbody>${html.join('') || `<tr><td colspan="${nCols}" class="vacio">No hay movimientos que cumplan los filtros.</td></tr>`}</tbody></table></div>
-      <div class="leyenda"><span class="l-rojo">Descubierto (saldo negativo)</span>
-      <span>${sim ? 'Simulación: todos los movimientos, hechos y previstos, en orden de fecha (los previstos en cursiva), y el saldo de cada banco justo después. Pulsa uno para cambiarlo: queda solo en la simulación (marcado en morado).' : 'Tesorería: lo ocurrido (gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta del extracto) y lo previsto (en cursiva), en orden de fecha, con el saldo de cada banco justo después (lo ocurrido y lo previsto, en orden de fecha, para ver cómo evoluciona). El resumen de arriba es solo lo ocurrido. La fecha en verde es la real del banco. Pulsa un movimiento para cambiar su importe o su fecha (son cambios reales: también se ven en Presupuesto).'} En negrita, el banco que mueve cada movimiento.</span></div>
+      <div class="leyenda"><span class="l-rojo">Descubierto (saldo negativo)</span><span class="l-ambar">No llega a lo apartado en huchas</span>
+      <span>${sim ? 'Simulación: todos los movimientos, hechos y previstos, en orden de fecha (los previstos en cursiva), y el saldo de cada banco justo después. Pulsa uno para cambiarlo: queda solo en la simulación (marcado en morado).' : 'Tesorería: lo ocurrido (gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta del extracto) y lo previsto (en cursiva), en orden de fecha, con el saldo de cada banco justo después (lo ocurrido y lo previsto, en orden de fecha, para ver cómo evoluciona). El resumen de arriba es solo lo ocurrido. La fecha en verde es la real del banco. Pulsa un movimiento para cambiar su importe o su fecha (son cambios reales: también se ven en Presupuesto).'} En negrita, el banco que mueve cada movimiento. 🐷 Lo apartado en huchas no cambia el saldo, pero ese dinero tiene que seguir en el banco hasta el pago: si el saldo no llega, sale en ámbar.</span></div>
     </div>`;
   }
 
@@ -1118,8 +1137,9 @@
       const movs = filasDiario().filter(mv => Number(mv.fecha.slice(5, 7)) === m).map(mv => {
         const [attrs, esSim] = refDiario(mv);
         const sub = [ddmm(mv.fecha) + (mv.banco ? ' (banco)' : ''), mv.ref && mv.ref.tipo === 'traspaso' ? nombreCuenta(mv.origen) + ' → ' + nombreCuenta(mv.destino) : nombreCuenta(mv.cuentaId)];
-        if (!mv.pagado) sub.push(estadoMov(mv));
-        return `<div class="item ${mv.pagado ? '' : 'previsto'}" ${attrs}><div class="nom">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${esSim ? 'sim' : ''}"><span class="${mv.importe > 0 ? 'entrada' : ''}">${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)} €</span><div class="saldo-mov ${saldoNeg(mv, mv.saldoEstimado) ? 'neg' : ''}">${esc(nombreCuenta(mv.cuentaId))}: ${fmt(mv.saldoEstimado)} €</div></div></div>`;
+        if (mv.hucha) sub.push('hucha: no cambia el saldo');
+        else if (!mv.pagado) sub.push(estadoMov(mv));
+        return `<div class="item ${mv.hucha ? 'fila-hucha' : mv.pagado ? '' : 'previsto'}" ${attrs}><div class="nom">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${esSim ? 'sim' : ''}"><span class="${mv.hucha ? 'importe-hucha' : mv.importe > 0 ? 'entrada' : ''}">${mv.hucha ? '🐷 ' : ''}${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)} €</span><div class="saldo-mov ${saldoNeg(mv, mv.saldoEstimado) ? 'neg' : ''}">${esc(nombreCuenta(mv.cuentaId))}: ${fmt(mv.saldoEstimado)} €</div></div></div>`;
       }).join('');
       return `<div class="movil">
       <div class="mes-nav"><button type="button" data-mes-nav="-1" aria-label="Mes anterior">‹</button><h2>${MESES[i]} ${S.anio.anio}</h2><button type="button" data-mes-nav="1" aria-label="Mes siguiente">›</button></div>
@@ -2035,7 +2055,7 @@
       }
       if (q('[data-anadir-traspaso]')) return anadirTraspaso();
       if ((el = q('[data-editar-traspaso]'))) { e.preventDefault(); return dlgTraspaso(el.dataset.editarTraspaso); }
-      if (q('[data-quitar-filtros]')) { F.cuentas = []; F.frecs = []; F.estados = []; filtroAbierto = null; return guardarFiltros(); }
+      if (q('[data-quitar-filtros]')) { F.cuentas = []; F.frecs = []; F.estados = []; F.tipos = []; filtroAbierto = null; return guardarFiltros(); }
       if ((el = q('[data-plegar]'))) return alternarPlegado(el.dataset.plegar);
       if ((el = q('[data-editar-concepto]'))) { e.preventDefault(); return dlgConcepto(el.dataset.editarConcepto); }
       if ((el = q('[data-editar-extra]'))) { e.preventDefault(); return dlgExtra(el.dataset.editarExtra); }

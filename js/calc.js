@@ -554,6 +554,35 @@
     return filas.sort((x, y) => x.fecha.localeCompare(y.fecha) || (y.importe > 0) - (x.importe > 0) || orden[x.cuentaId] - orden[y.cuentaId] || x.n - y.n);
   }
 
+  /**
+   * Huchas en el diario: lo que se aparta cada mes (importe > 0) y lo que se usa en el mes del pago (importe < 0).
+   * No son movimientos del banco: el dinero sigue en la cuenta, pero tiene que estar ahí hasta el pago.
+   * Cada fila: { fecha, importe, nombre, partida, cuentaId (la que paga), hucha: true, ref: { tipo: 'hucha', id, mes } }.
+   * iniciales: lo que ya había apartado al empezar el año, por cuenta.
+   */
+  function movimientosHucha(catalogo, anio) {
+    const a = anio.anio, filas = [], iniciales = {};
+    if (anio.sinHuchas) return { filas, iniciales };
+    const ids = catalogo.cuentas.map(c => c.id);
+    (anio.conceptos || []).filter(usaHucha).forEach(c => {
+      const cuentaId = ids.includes(c.cuentaId) ? cuentaPresupuesto(catalogo, c.cuentaId) : '';
+      let antes = Number((anio.huchasIniciales || {})[c.id]) || 0;
+      iniciales[cuentaId] = r2((iniciales[cuentaId] || 0) + antes);
+      calcularConcepto(c, anio).meses.forEach((r, i) => {
+        if (r.fuera) return;
+        const delta = r2(r.hucha - antes);
+        antes = r.hucha;
+        if (!delta) return;
+        const m = i + 1;
+        const banco = (r.pagos || []).map(p => p.fecha).sort()[0];
+        const fecha = (delta < 0 && banco) || fechaMes(anio.valores, c.id, m) || fechaDia(a, m, c.dia);
+        filas.push({ fecha, importe: delta, nombre: (delta > 0 ? 'Apartar para ' : 'Se usa la hucha de ') + c.nombre, partida: c.partida || '',
+          cuentaId, hucha: true, pagado: false, ref: { tipo: 'hucha', id: c.id, mes: m } });
+      });
+    });
+    return { filas: filas.sort((x, y) => x.fecha.localeCompare(y.fecha)), iniciales };
+  }
+
   // ---------- Capa de simulación ----------
   // Lo que se cambia en la vista Simulación no toca los datos reales (Presupuesto/Tesorería): se guarda
   // aparte, en anio.simulacion, como diferencias sobre los datos reales.
@@ -651,7 +680,7 @@
   global.Calc = {
     MESES, MESES_CORTOS, FRECUENCIAS, r2, usaHucha, importeMensual, esMesPago, mesesHastaPago,
     calcularConcepto, calcularIngreso, calcularAnio, crearAnioSiguiente, fechaExtra, mesExtra, extrasDelAnio,
-    traspasosDelAnio, movimientosCuenta, diario, fechaDia, fechaMes, saldoEnFecha, mesInicio, crearAnioAnterior,
+    traspasosDelAnio, movimientosCuenta, diario, movimientosHucha, fechaDia, fechaMes, saldoEnFecha, mesInicio, crearAnioAnterior,
     finDeMes, traspasoHecho, esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio, arrastre, diferenciasArrastre,
     aplicarSimulacion, diferenciasSimulacion, CAMPOS_SIM: SIM_CELDAS.concat(SIM_LISTAS, SIM_MAPAS, ["simulacion"]), simulado, quitarSimulacion, cambiosSimulacion
   };

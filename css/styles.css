@@ -295,3 +295,12 @@ table.lista-diario td.saldo.rojo { background: var(--rojo-fondo) !important; col
 .multi-menu label:hover { background: #f1f5f9; }
 .multi-menu .multi-todo { border-bottom: 1px solid var(--linea); margin-bottom: 4px; font-weight: 600; }
 .multi-menu input { width: 16px; height: 16px; margin: 0; }
+
+/* Huchas en Tesorería y Simulación: lo apartado no sale del banco, pero tiene que seguir ahí hasta el pago. */
+table.lista-diario tr.fila-hucha td { color: #64748b; background: #fafaf9; font-size: .82rem; }
+.importe-hucha { color: #92400e !important; }
+.etq.hucha { background: #fef3c7; color: #92400e; }
+.ambar { background: #fef3c7 !important; color: #92400e !important; font-weight: 700; }
+.panel-sup tr.fila-hucha td { color: #92400e; font-size: .82rem; }
+.movil .item.fila-hucha .nom { color: #64748b; font-size: .9rem; }
+.leyenda .l-ambar::before { background: #fef3c7; }

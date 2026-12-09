@@ -4,4 +4,6 @@ Aplicación web para llevar el presupuesto doméstico: presupuesto mensual con h
 
 Los datos se cambian en Presupuesto y en Tesorería (donde también se puede poner la fecha de un movimiento concreto). Tesorería y Simulación muestran los movimientos en orden de fecha, gastos e ingresos juntos, con el saldo de la cuenta después de cada uno (en rojo si es negativo). En Simulación se pueden probar cambios que se guardan aparte, no afectan a Presupuesto ni a Tesorería y se pueden deshacer uno a uno o todos a la vez.
 
+Se puede instalar como app en el móvil o en el ordenador (manifest.webmanifest y sw.js): la app es la misma web, así que cada cambio publicado llega a las dos.
+
 No contiene datos: los datos se guardan en el navegador o en la carpeta de OneDrive de cada usuario.

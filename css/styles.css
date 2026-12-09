@@ -298,7 +298,7 @@ table.lista-diario td.saldo.rojo { background: var(--rojo-fondo) !important; col
 
 /* Huchas en Tesorería y Simulación: lo apartado no sale del banco, pero tiene que seguir ahí hasta el pago. */
 table.lista-diario tr.fila-hucha td { color: #64748b; background: #fafaf9; font-size: .82rem; }
-.importe-hucha { color: #92400e !important; }
+.importe-hucha { color: #94a3b8 !important; }
 .etq.hucha { background: #fef3c7; color: #92400e; }
 .ambar { background: #fef3c7 !important; color: #92400e !important; font-weight: 700; }
 .panel-sup tr.fila-hucha td { color: #92400e; font-size: .82rem; }

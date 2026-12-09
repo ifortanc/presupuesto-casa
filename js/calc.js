@@ -576,7 +576,13 @@
         const m = i + 1;
         const banco = (r.pagos || []).map(p => p.fecha).sort()[0];
         const fecha = (delta < 0 && banco) || fechaMes(anio.valores, c.id, m) || fechaDia(a, m, c.dia);
-        filas.push({ fecha, importe: delta, nombre: (delta > 0 ? 'Apartar para ' : 'Se usa la hucha de ') + c.nombre, partida: c.partida || '',
+        // vence: fecha del pago para el que se aparta (el próximo mes de pago, aunque sea del año siguiente).
+        let vence = fecha;
+        if (delta > 0) for (let k = m; k < m + 13; k++) {
+          const mm = (k - 1) % 12 + 1, aa = a + Math.floor((k - 1) / 12);
+          if (esMesPago(c, mm)) { vence = (aa === a && fechaMes(anio.valores, c.id, mm)) || fechaDia(aa, mm, c.dia); break; }
+        }
+        filas.push({ fecha, vence, importe: delta, nombre: (delta > 0 ? 'Apartar para ' : 'Se usa la hucha de ') + c.nombre, partida: c.partida || '',
           cuentaId, hucha: true, pagado: false, ref: { tipo: 'hucha', id: c.id, mes: m } });
       });
     });

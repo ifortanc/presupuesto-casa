@@ -932,6 +932,8 @@
   const cuentaDiario = mv => mv.ref && mv.ref.tipo === 'traspaso'
     ? `${esc(nombreCuenta(mv.origen))} → ${esc(nombreCuenta(mv.destino))}`
     : `<span class="punto" style="background:${colorCuenta(mv.cuentaId)}"></span>${esc(nombreCuenta(mv.cuentaId))}`;
+  /** Fecha del pago de una fila de hucha: dd/mm, y el año si es del siguiente. */
+  const fechaVence = mv => ddmm(mv.vence) + (mv.vence.slice(0, 4) !== String(S.anio.anio) ? '/' + mv.vence.slice(2, 4) : '');
   const nombreDiario = mv => mv.ref && mv.ref.tipo === 'traspaso' ? (mv.nota || 'Traspaso') : mv.nombre;
   // En una tarjeta, el saldo negativo es lo que se debe: no es un aviso.
   const saldoNeg = (mv, v = mv.saldo, id = mv.cuentaId) => v < 0 && !Calc.esTarjeta(cuenta(id));
@@ -969,7 +971,7 @@
       const [attrs, esSim] = refDiario(mv);
       const prev = mv.hucha ? '<span class="etq hucha">hucha</span>' : !mv.pagado ? `<span class="etq">${estadoMov(mv)}</span>` : '';
       html.push(`<tr class="${attrs ? 'clic' : ''} ${esSim ? 'sim' : ''} ${mv.hucha ? 'fila-hucha' : mv.pagado ? '' : 'previsto'}" data-cuenta="${mv.cuentaId}" ${attrs}>
-        <td class="num fecha ${mv.banco ? 'real' : ''}" title="${mv.hucha ? 'Apartado en la hucha: no sale del banco' : mv.banco ? 'Fecha real (banco)' : mv.pagado ? 'Hecho' : 'Fecha prevista'}">${ddmm(mv.fecha)}</td>
+        <td class="num fecha ${mv.banco ? 'real' : ''}" title="${mv.hucha ? (mv.importe > 0 ? 'Fecha del pago para el que se aparta (se aparta en ' + MESES[mv.ref.mes - 1].toLowerCase() + ')' : 'Fecha del pago') : mv.banco ? 'Fecha real (banco)' : mv.pagado ? 'Hecho' : 'Fecha prevista'}">${mv.hucha ? fechaVence(mv) : ddmm(mv.fecha)}</td>
         <td class="col-concepto" title="${esc(nombreDiario(mv))}">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}${prev}</td>
         <td class="partida" title="${esc(mv.partida || '')}">${esc(mv.partida || '')}</td>
         <td>${cuentaDiario(mv)}</td>
@@ -1136,7 +1138,7 @@
     if (!pres) {
       const movs = filasDiario().filter(mv => Number(mv.fecha.slice(5, 7)) === m).map(mv => {
         const [attrs, esSim] = refDiario(mv);
-        const sub = [ddmm(mv.fecha) + (mv.banco ? ' (banco)' : ''), mv.ref && mv.ref.tipo === 'traspaso' ? nombreCuenta(mv.origen) + ' → ' + nombreCuenta(mv.destino) : nombreCuenta(mv.cuentaId)];
+        const sub = [mv.hucha ? (mv.importe > 0 ? 'para el pago del ' : 'pago del ') + fechaVence(mv) : ddmm(mv.fecha) + (mv.banco ? ' (banco)' : ''), mv.ref && mv.ref.tipo === 'traspaso' ? nombreCuenta(mv.origen) + ' → ' + nombreCuenta(mv.destino) : nombreCuenta(mv.cuentaId)];
         if (mv.hucha) sub.push('hucha: no cambia el saldo');
         else if (!mv.pagado) sub.push(estadoMov(mv));
         return `<div class="item ${mv.hucha ? 'fila-hucha' : mv.pagado ? '' : 'previsto'}" ${attrs}><div class="nom">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${esSim ? 'sim' : ''}"><span class="${mv.hucha ? 'importe-hucha' : mv.importe > 0 ? 'entrada' : ''}">${mv.hucha ? '🐷 ' : ''}${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)} €</span><div class="saldo-mov ${saldoNeg(mv, mv.saldoEstimado) ? 'neg' : ''}">${esc(nombreCuenta(mv.cuentaId))}: ${fmt(mv.saldoEstimado)} €</div></div></div>`;

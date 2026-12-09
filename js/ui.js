@@ -79,7 +79,24 @@
     Bloqueo.vigilar(bloquear);
     conectarEventos();
     if (Storage.almacen === 'onedrive' && !(await prepararOneDrive())) return;
+    if (ofrecerOneDrive()) return pantallaBienvenida();
     await cargarDatos();
+  }
+
+  /**
+   * Primera vez en un dispositivo (o en la app recién instalada, que en el iPhone guarda sus datos aparte de Safari):
+   * en la web publicada no se cargan datos de ejemplo sin avisar, sino que se ofrece entrar con Microsoft.
+   */
+  const ofrecerOneDrive = () => Storage.almacen !== 'onedrive' && Auth.configurado() && Auth.disponible() &&
+    location.protocol === 'https:' && !localStorage.getItem('local:elegido');
+  function pantallaBienvenida() {
+    pantalla(`<h2>Presupuesto de casa</h2>
+      <p>Vuestros datos están en OneDrive. Entra con tu cuenta Microsoft para verlos y editarlos desde este dispositivo.</p>
+      <div class="fila-botones">
+        <button type="button" class="btn" data-od="empezar">Entrar con Microsoft</button>
+        <button type="button" class="btn sec" data-od="local">Probar con datos de ejemplo en este dispositivo</button>
+      </div>
+      <p class="ayuda">Después, en Ajustes, puedes poner un PIN para este dispositivo.</p>`);
   }
 
   /**
@@ -294,11 +311,12 @@
         Storage.almacen = 'onedrive';
         return Auth.conectado() ? recargarPagina() : Auth.entrar(true);
       }
-      if (acc === 'local') { Storage.almacen = 'local'; return recargarPagina(); }
+      if (acc === 'empezar') { Storage.almacen = 'onedrive'; return Auth.entrar(true); }
+      if (acc === 'local') { Storage.almacen = 'local'; localStorage.setItem('local:elegido', '1'); return recargarPagina(); }
       if (acc === 'carpeta') { OneDrive.carpeta = null; return recargarPagina(); }
       if (acc === 'desconectar') {
         if (!confirm('Se cerrará la sesión de Microsoft en este dispositivo y verás los datos guardados en este navegador, que pueden no estar al día. Los datos de OneDrive no se tocan. ¿Continuar?')) return;
-        Auth.salir(); OneDrive.carpeta = null; localStorage.removeItem('auth:habia'); Storage.almacen = 'local';
+        Auth.salir(); OneDrive.carpeta = null; localStorage.removeItem('auth:habia'); Storage.almacen = 'local'; localStorage.setItem('local:elegido', '1');
         return recargarPagina();
       }
       if (acc === 'propia' || acc === 'compartida') {

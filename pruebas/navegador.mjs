@@ -1,0 +1,134 @@
+// Prueba de la app en un navegador sin ventana (Edge o Chrome), con los datos de demostración.
+// No usa OneDrive ni datos reales: el perfil del navegador es temporal y se borra al acabar.
+// Uso: node pruebas/navegador.mjs   (NAVEGADOR=ruta\al\navegador.exe si no lo encuentra solo)
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const RAIZ = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WEB = 8098, CDP = 9352;
+const CANDIDATOS = [process.env.NAVEGADOR,
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/microsoft-edge'];
+const exe = CANDIDATOS.find(p => p && fs.existsSync(p));
+if (!exe) { console.error('No encuentro Edge ni Chrome. Indica la ruta con la variable NAVEGADOR.'); process.exit(2); }
+
+// Servidor local de app/ (sin caché).
+const TIPOS = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
+const srv = http.createServer((req, res) => {
+  let ruta = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  if (ruta.endsWith('/')) ruta += 'index.html';
+  const f = path.join(RAIZ, path.normalize(ruta));
+  if (!f.startsWith(RAIZ)) { res.writeHead(403); return res.end(); }
+  fs.readFile(f, (e, d) => { if (e) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': TIPOS[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-store' }); res.end(d); });
+}).listen(WEB, '127.0.0.1');
+
+const perfil = fs.mkdtempSync(path.join(os.tmpdir(), 'presupuesto-prueba-'));
+const nav = spawn(exe, ['--headless=new', '--disable-gpu', '--no-first-run', `--remote-debugging-port=${CDP}`, `--user-data-dir=${perfil}`, '--window-size=1400,900', 'about:blank'], { stdio: 'ignore' });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let fallos = 0;
+const salir = () => { try { nav.kill(); } catch {} srv.close(); setTimeout(() => { try { fs.rmSync(perfil, { recursive: true, force: true }); } catch {} process.exit(fallos ? 1 : 0); }, 800); };
+
+let tg; for (let i = 0; i < 60; i++) { try { tg = await (await fetch(`http://127.0.0.1:${CDP}/json`)).json(); if (tg.some(t => t.type === 'page')) break; } catch {} await sleep(250); }
+if (!tg) { console.error('El navegador no ha arrancado.'); fallos = 1; salir(); }
+const ws = new WebSocket(tg.find(t => t.type === 'page').webSocketDebuggerUrl); await new Promise(r => ws.addEventListener('open', r));
+let id = 0; const pend = new Map(), errores = [];
+ws.addEventListener('message', e => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } if (m.method === 'Runtime.exceptionThrown') errores.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); });
+const send = (method, params = {}) => new Promise(r => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+const ev = async x => { const r = await send('Runtime.evaluate', { expression: `(async()=>{${x}})()`, awaitPromise: true, returnByValue: true }); if (r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text); return r.result.result.value; };
+const ir = async (q = '', ms = 1300) => { await send('Page.navigate', { url: `http://localhost:${WEB}/${q}` }); await sleep(ms); };
+const movil = on => on ? send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }) : send('Emulation.clearDeviceMetricsOverride');
+const comprobar = (cond, msg) => { if (!cond) throw new Error(msg); };
+const paso = async (n, f) => { try { console.log('OK   ', n, (await f()) ?? ''); } catch (e) { fallos++; console.log('FALLO', n, '-', e.message.split('\n')[0]); } };
+
+await send('Runtime.enable'); await send('Page.enable');
+await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.alert = () => {}; window.confirm = () => true;' });
+await ir();
+await ev(`localStorage.clear(); localStorage.setItem('ui:anio', '2027'); localStorage.setItem('ui:plegado', '[]');`);
+
+await paso('Arranca con los datos de demostración', async () => {
+  await ir('', 1800);
+  const n = await ev(`return document.querySelectorAll('.panel-inf tbody tr').length`);
+  comprobar(n > 20, 'pocas filas en Presupuesto: ' + n);
+  return n + ' filas en Presupuesto'; });
+
+await paso('Todas las vistas y pestañas se dibujan', async () => {
+  const out = [];
+  for (const v of ['presupuesto', 'tesoreria', 'simulacion']) {
+    await ir('?vista=' + v);
+    const n = await ev(`return document.querySelectorAll('.panel-inf tbody tr').length`);
+    comprobar(n > 0, v + ' vacía'); out.push(v + ' ' + n);
+  }
+  for (const t of ['conceptos', 'ingresos', 'extras', 'banco', 'ajustes']) {
+    await ir('?tab=' + t, 900);
+    comprobar(await ev(`return document.querySelector('#main').textContent.length > 50`), t + ' vacía'); out.push(t);
+  }
+  return out.join(' · '); });
+
+await paso('Tesorería: en orden de fecha y una columna de saldo por banco', async () => {
+  await ir('?vista=tesoreria');
+  const r = await ev(`const fs = [...document.querySelectorAll('.lista-diario tbody tr:not(.mes-diario)')];
+    return { n: fs.length, cols: document.querySelectorAll('.lista-diario td.saldo').length / Math.max(1, fs.length), dias: fs.filter(t => !t.classList.contains('fila-hucha')).map(t => t.children[0].textContent.split('/').reverse().join('')) }`);
+  comprobar(r.n > 50, 'pocos movimientos: ' + r.n);
+  comprobar(r.dias.every((d, i) => !i || r.dias[i - 1] <= d), 'no están en orden de fecha');
+  comprobar(r.cols >= 2, 'faltan columnas de saldo');
+  return r.n + ' filas, ' + r.cols + ' columnas de saldo'; });
+
+await paso('Huchas: las filas no cambian el saldo y el filtro Tipo las quita y las pone', async () => {
+  await ir('?vista=tesoreria');
+  const igual = await ev(`const fs = [...document.querySelectorAll('.lista-diario tbody tr:not(.mes-diario)')];
+    const sal = t => [...t.querySelectorAll('td.saldo')].map(x => x.textContent).join();
+    const h = fs.filter(t => t.classList.contains('fila-hucha'));
+    return h.length && h.every(t => { const p = fs[fs.indexOf(t) - 1]; return !p || sal(t) === sal(p); })`);
+  comprobar(igual, 'una fila de hucha cambia el saldo (o no hay filas de hucha)');
+  const marcar = async (valor, v) => { await ev(`document.querySelector('details[data-multi-filtro="tipos"]').open = true; const c = document.querySelector('[data-multi="tipos"][value="${valor}"]'); c.checked = ${v}; c.dispatchEvent(new Event('change', { bubbles: true }));`); await sleep(400); };
+  await marcar('hucha', false);
+  const sin = await ev(`return document.querySelectorAll('.lista-diario tr.fila-hucha').length`);
+  await marcar('hucha', true);
+  const con = await ev(`return document.querySelectorAll('.lista-diario tr.fila-hucha').length`);
+  comprobar(sin === 0 && con > 0, `filtro Tipo: sin=${sin} con=${con}`);
+  await ev(`localStorage.removeItem('ui:filtros2')`);
+  return con + ' filas de hucha'; });
+
+await paso('Simulación: un cambio se marca, no llega a Presupuesto y se puede deshacer', async () => {
+  // Se cambia el año simulado como lo hace la app (diferencias guardadas en anio.simulacion).
+  await ev(`const a = JSON.parse(localStorage.getItem('presupuesto:anio-2027.json'));
+    const luz = a.conceptos.find(c => c.nombre === 'Luz');
+    a.simulacion = { valores: { [luz.id]: { 3: { real: 999 } } } };
+    localStorage.setItem('presupuesto:anio-2027.json', JSON.stringify(a));`);
+  await ir('?vista=simulacion');
+  const sim = await ev(`return document.body.textContent.includes('999,00')`);
+  await ir('?vista=presupuesto');
+  const pres = await ev(`const a = JSON.parse(localStorage.getItem('presupuesto:anio-2027.json')); const luz = a.conceptos.find(c => c.nombre === 'Luz'); return document.querySelector('td[data-concepto="' + luz.id + '"][data-mes="3"]').textContent`);
+  comprobar(sim, 'la simulación no muestra el cambio');
+  comprobar(!pres.includes('999'), 'el cambio de la simulación ha llegado a Presupuesto');
+  await ev(`const a = JSON.parse(localStorage.getItem('presupuesto:anio-2027.json')); delete a.simulacion; localStorage.setItem('presupuesto:anio-2027.json', JSON.stringify(a));`);
+  return 'Presupuesto marzo: ' + pres.trim(); });
+
+await paso('Móvil: Presupuesto y Tesorería de un mes', async () => {
+  await movil(true);
+  await ir('?vista=presupuesto&mes=3');
+  const p = await ev(`return document.querySelectorAll('.movil .item').length`);
+  await ir('?vista=tesoreria&mes=3');
+  const t = await ev(`return document.querySelectorAll('.movil .item').length`);
+  await movil(false);
+  comprobar(p > 5 && t > 5, `pocos elementos: presupuesto=${p} tesorería=${t}`);
+  return `presupuesto ${p} · tesorería ${t}`; });
+
+await paso('Instalable como app: manifiesto, iconos y programa sin conexión', async () => {
+  await ir('', 2500);
+  const m = JSON.parse((await send('Page.getAppManifest')).result.data || '{}');
+  const errs = (await send('Page.getInstallabilityErrors')).result.installabilityErrors || [];
+  const sw = await ev(`const r = await navigator.serviceWorker.getRegistration(); return !!(r && (r.active || r.installing || r.waiting))`);
+  comprobar(m.display === 'standalone', 'manifiesto sin standalone');
+  comprobar(!errs.length, 'errores de instalación: ' + errs.map(e => e.errorId).join());
+  comprobar(sw, 'sin programa de la app (sw.js)');
+  return m.name; });
+
+await paso('Sin errores de JavaScript', async () => { comprobar(!errores.length, errores.join(' | ')); });
+console.log(fallos ? `\n${fallos} prueba(s) con fallo` : '\nTodo bien');
+salir();

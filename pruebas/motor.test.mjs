@@ -123,3 +123,28 @@ test('Tarjeta: las compras se cargan en la cuenta que la paga el día de cargo, 
   assert.equal(abril.origen, 'principal');
   assert.equal(C.cuentaPresupuesto(catalogo, 'tarjeta'), 'principal', 'en el presupuesto cuenta en la cuenta que paga');
 });
+
+test('Paso de año: los pagos sin pagar se traen al año siguiente como extras, en el mes elegido y sin repetirse', () => {
+  const { catalogo, anio } = nuevo();
+  const luz = concepto(anio, 'Luz'), hipoteca = concepto(anio, 'Hipoteca');
+  anio.valores[hipoteca.id] = { 12: { real: 650, pagado: true } }; // diciembre pagado: no se trae
+  const pend = C.pendientesArrastre(catalogo, anio);
+  const pLuz = pend.find(p => p.clave === `concepto:${luz.id}:12`);
+  assert.ok(pLuz, 'la luz de diciembre sin pagar se ofrece');
+  cerca(pLuz.importe, 55, 'importe pendiente');
+  assert.ok(!pend.some(p => p.clave === `concepto:${hipoteca.id}:12`), 'lo pagado no se ofrece');
+
+  const sig = C.crearAnioSiguiente(catalogo, anio);
+  const antes = C.calcularAnio(catalogo, sig).total.gastos[2];
+  sig.extras.push(C.extraDePendiente(pLuz, anio, sig, 3, 'xp1')); // pagarlo en marzo
+  const x = sig.extras[0];
+  assert.equal(x.fecha, `2028-03-${String(luz.dia || 1).padStart(2, '0')}`);
+  assert.equal(x.nombre, 'Luz (pendiente de 2027)');
+  cerca(C.calcularAnio(catalogo, sig).total.gastos[2] - antes, 55, 'cuenta en el presupuesto de marzo');
+  cerca(C.calcularAnio(catalogo, sig).total.gastos[0] - C.calcularAnio(catalogo, C.crearAnioSiguiente(catalogo, anio)).total.gastos[0], 0, 'y no en enero');
+  assert.equal(C.calcularAnio(catalogo, sig).total.salidas[2], C.calcularAnio(catalogo, C.crearAnioSiguiente(catalogo, anio)).total.salidas[2], 'sin pagar no sale del banco en Tesorería');
+  assert.ok(!C.pendientesArrastre(catalogo, anio, sig).some(p => p.clave === pLuz.clave), 'si ya está traído no se ofrece otra vez');
+  // Mes anterior al inicio del año destino: se ajusta al primero.
+  sig.mesInicio = 2;
+  assert.equal(C.extraDePendiente(pLuz, anio, sig, 1, 'xp2').mes, 2);
+});

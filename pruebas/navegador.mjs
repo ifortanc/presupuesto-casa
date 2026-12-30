@@ -119,6 +119,54 @@ await paso('Móvil: Presupuesto y Tesorería de un mes', async () => {
   comprobar(p > 5 && t > 5, `pocos elementos: presupuesto=${p} tesorería=${t}`);
   return `presupuesto ${p} · tesorería ${t}`; });
 
+await paso('Estados con los nombres Estimado y Fijado (ordenador y móvil)', async () => {
+  const salida = [];
+  for (const m of [false, true]) {
+    await movil(m);
+    await ir(m ? '?vista=presupuesto&mes=3' : '?vista=presupuesto', 1500);
+    await ev(m ? `document.querySelector('.movil .item[data-editar-celda], .movil .item').click()` : `document.querySelector('td[data-concepto][data-mes="3"]').click()`);
+    await sleep(500);
+    const t = await ev(`const d = document.querySelector('dialog'); return { abierto: d.open, texto: d.textContent, ph: [...d.querySelectorAll('input[name=real]')].map(i => i.placeholder).join('|') }`);
+    comprobar(t.abierto, 'no se abre el diálogo del pago');
+    comprobar(/^Estimado:/.test(t.ph) && t.texto.includes('Volver a lo estimado'), 'el diálogo no usa «Estimado»: ' + t.ph);
+    comprobar(!/Calculado|Conocido/.test(t.texto), 'quedan nombres antiguos en el diálogo');
+    await ev(`document.querySelector('dialog [data-accion=cancelar]').click()`);
+    // Tesorería y Simulación: las etiquetas de estado usan los nombres nuevos, nunca la clave interna.
+    for (const v of ['tesoreria', 'simulacion']) {
+      await ir(`?vista=${v}` + (m ? '&mes=3' : ''), 1500);
+      const e = await ev(m ? `return [...document.querySelectorAll('.movil .item .sub')].map(x => x.textContent).join(' | ')` : `return [...document.querySelectorAll('.etq')].map(x => x.textContent).join(' | ')`);
+      comprobar(/estimado/i.test(e), `${v}: no sale «Estimado»: ` + e.slice(0, 120));
+      comprobar(!/\b(calculado|previsto|conocido)\b/i.test(e), `${v}: sale un nombre antiguo: ` + e.slice(0, 120));
+    }
+    salida.push(m ? 'móvil' : 'ordenador');
+  }
+  await movil(false);
+  await ir('?tab=extras', 1200);
+  const x = await ev(`return document.body.textContent`);
+  comprobar(!/Conocido|Calculado/.test(x) && x.includes('Fijado'), 'la pestaña Extras no usa los nombres nuevos');
+  return salida.join(' · '); });
+
+await paso('Móvil: desplegable para ir directo a un mes', async () => {
+  await movil(true);
+  await ir('?vista=presupuesto&mes=1', 1500);
+  const antes = await ev(`const s = document.querySelector('.mes-nav select'); return { n: s.options.length, v: s.value, t: s.options[s.selectedIndex].textContent }`);
+  comprobar(antes.n === 12 && antes.v === '1' && /^Enero/.test(antes.t), 'el desplegable no tiene los 12 meses: ' + JSON.stringify(antes));
+  // De enero a diciembre de un solo gesto, en Presupuesto y en Tesorería.
+  const salida = [];
+  for (const v of ['presupuesto', 'tesoreria']) {
+    await ir(`?vista=${v}&mes=1`, 1500);
+    await ev(`const s = document.querySelector('.mes-nav select'); s.value = '12'; s.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await sleep(500);
+    const d = await ev(`const s = document.querySelector('.mes-nav select'); return { v: s.value, t: s.options[s.selectedIndex].textContent, items: document.querySelectorAll('.movil .item').length, ancho: document.querySelector('.mes-nav').scrollWidth <= document.querySelector('.mes-nav').clientWidth + 1 }`);
+    comprobar(d.v === '12' && /^Diciembre/.test(d.t) && d.items > 3 && d.ancho, `${v}: no llega a diciembre: ` + JSON.stringify(d));
+    // Las flechas siguen funcionando desde ahí: «siguiente» da la vuelta a enero.
+    await ev(`document.querySelector('[data-mes-nav="1"]').click()`); await sleep(400);
+    comprobar(await ev(`return document.querySelector('.mes-nav select').value`) === '1', `${v}: la flecha ya no cambia de mes`);
+    salida.push(v);
+  }
+  await movil(false);
+  return salida.join(' · '); });
+
 await paso('Instalable como app: manifiesto, iconos y programa sin conexión', async () => {
   await ir('', 2500);
   const m = JSON.parse((await send('Page.getAppManifest')).result.data || '{}');
@@ -129,6 +177,37 @@ await paso('Instalable como app: manifiesto, iconos y programa sin conexión', a
   comprobar(sw, 'sin programa de la app (sw.js)');
   return m.name; });
 
+await paso('Paso de año: los pagos sin pagar se traen al año siguiente (ordenador y móvil)', async () => {
+  // Se marca la hipoteca de diciembre como pagada: esa no debe ofrecerse; las demás, sí.
+  await ev(`const a = JSON.parse(localStorage.getItem('presupuesto:anio-2027.json'));
+    const h = a.conceptos.find(c => c.nombre === 'Hipoteca'); a.valores[h.id] = Object.assign(a.valores[h.id] || {}, { 12: { real: 650, pagado: true } });
+    localStorage.setItem('presupuesto:anio-2027.json', JSON.stringify(a)); localStorage.removeItem('presupuesto:anio-2028.json'); localStorage.setItem('ui:anio', '2027');`);
+  const salida = [];
+  for (const m of [false, true]) {
+    if (m) await ev(`localStorage.removeItem('presupuesto:anio-2028.json'); localStorage.setItem('ui:anio', '2027');`);
+    await movil(m);
+    await ir('?tab=ajustes', 1600);
+    await ev(`document.querySelector('[data-crear-anio]').click()`); await sleep(1500);
+    const info = await ev(`const d = document.querySelector('dialog'); return { abierto: d.open, filas: d.querySelectorAll('.pend-fila').length, visible: d.querySelector('.pend-lista').offsetParent !== null, hip: [...d.querySelectorAll('.pend-fila')].some(f => /Hipoteca/.test(f.textContent) && f.querySelector('.imp').textContent.startsWith('Diciembre')), marcadas: d.querySelectorAll('.pend-fila input:checked').length, ancho: d.getBoundingClientRect().width, desborda: d.querySelector('form').scrollWidth > d.querySelector('form').clientWidth + 1 }`);
+    comprobar(info.abierto && info.marcadas > 3, 'el diálogo no ofrece los pagos pendientes: ' + JSON.stringify(info));
+    comprobar(info.visible && !info.hip && !info.desborda, 'diálogo mal: ' + JSON.stringify(info));
+    // Ya no hay elección de saldos: siempre con lo pagado, y la lista de pendientes está siempre a la vista.
+    const sinOpcion = await ev(`const d = document.querySelector('dialog'); return !d.querySelector('[name=cual]') && !/Estimado/.test(d.querySelector('table').textContent)`);
+    comprobar(sinOpcion, 'el diálogo todavía ofrece pasar los saldos en modo «Estimado»');
+    // La primera fila, a marzo; la segunda, sin traer.
+    await ev(`const d = document.querySelector('dialog'); const m = [...d.querySelectorAll('.pend-fila input:checked')]; m[0].closest('.pend-fila').querySelector('select').value = '3'; m[1].checked = false; d.querySelector('[data-accion=guardar]').click()`);
+    await sleep(1500);
+    const r = await ev(`const a = JSON.parse(localStorage.getItem('presupuesto:anio-2028.json')); return { extras: a.extras.filter(x => x.deAnterior), modo: a.arrastre && a.arrastre.modo }`);
+    comprobar(r.modo === 'real' && r.extras.length === info.marcadas - 1, 'extras traídos: ' + r.extras.length + ' de ' + info.marcadas);
+    comprobar(r.extras[0].fecha.startsWith('2028-03-') && /\(pendiente de 2027\)$/.test(r.extras[0].nombre) && r.extras.every(x => !x.pagado), 'el extra no es como se esperaba: ' + JSON.stringify(r.extras[0]));
+    await ir('?tab=extras', 1500);
+    comprobar(await ev(`return document.body.textContent.includes('pendiente de 2027')`), 'no se ven en la pestaña Extras');
+    await ir('?vista=presupuesto&mes=3', 1500);
+    salida.push(`${m ? 'móvil' : 'ordenador'}: ${r.extras.length} traídos de ${info.filas} sin pagar`);
+  }
+  await movil(false);
+  await ev(`localStorage.removeItem('presupuesto:anio-2028.json'); localStorage.setItem('ui:anio', '2027');`);
+  return salida.join(' · '); });
 await paso('Sin errores de JavaScript', async () => { comprobar(!errores.length, errores.join(' | ')); });
 console.log(fallos ? `\n${fallos} prueba(s) con fallo` : '\nTodo bien');
 salir();

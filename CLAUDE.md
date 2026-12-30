@@ -50,7 +50,7 @@ Pasa las dos pruebas antes de abrir una *pull request*. Si cambias un cálculo o
   - `conceptos`: gastos con `frecuencia` M, MH, T, C, S, A o V, `importe`, `mesPago`, `dia`, `cuentaId` y `partida`.
   - `valores[id][mes]`: importe real o escrito, `pagado`, `pausa`, `banco`, `pagos` y `fecha`.
   - `ingresos` e `ingresosValores`, con `cobrado` y `fecha`.
-  - `extras`, con fecha.
+  - `extras`, con fecha. Los traídos del año anterior llevan `deAnterior` (`anio` y `clave` del pago de origen) para no ofrecerlos dos veces.
   - `transferencias`, que son los traspasos entre cuentas.
   - `saldosIniciales`, `huchasIniciales`, `cargosIniciales` y `cargosTarjeta`.
   - `movimientosBanco`.
@@ -69,7 +69,7 @@ Pasa las dos pruebas antes de abrir una *pull request*. Si cambias un cálculo o
     - El resumen de arriba es solo lo real.
     - Aquí se pueden cambiar el importe y la fecha de un mes concreto.
   - **Simulación.** Igual que Tesorería, pero con todo lo previsto. Sus cambios se guardan aparte, en `anio.simulacion`, no tocan los datos reales, se marcan en morado y se pueden deshacer uno a uno o todos a la vez.
-- **Estados de un importe**, con los nombres que eligió el usuario: Real (de extracto), Real (a mano), Calculado y Previsto.
+- **Estados de un importe**, con los nombres que eligió el usuario: Real (de extracto), Real (a mano), Fijado (importe escrito a mano, aún sin pagar) y Estimado (lo calcula la app a partir del concepto; es el estado de partida). Por dentro siguen llamándose `previsto` (Fijado) y `calculado` (Estimado).
 - **Filtros** tipo Excel, con casillas y varios valores a la vez: Bancos, Frecuencias, Estado y Tipo. Los filtros no cambian los resúmenes por banco.
 - **Pago parcial del extracto.** Hasta fin de mes cuenta lo pagado más lo que falta hasta lo previsto (fila «(falta)»). Después, solo lo pagado. Se pinta en verde proporcional.
 - **Huchas en Tesorería.** Lo apartado no resta del saldo, pero tiene que seguir en el banco:
@@ -77,7 +77,8 @@ Pasa las dos pruebas antes de abrir una *pull request*. Si cambias un cálculo o
   - El resumen lleva una línea «Apartado en huchas».
   - La celda de saldo sale en ámbar si el saldo no llega a lo apartado. El rojo es solo para el saldo negativo.
 - **Tarjeta de crédito.** Las compras se acumulan en la cuenta de la tarjeta y se cargan solas en la cuenta que la paga, el día de cargo, con lo comprado hasta el día de corte. En el presupuesto cuentan en la cuenta que paga.
-- **Paso de año.** Los saldos, los cargos de tarjeta y las huchas se pasan al año siguiente cuando el usuario lo decide. Si el punto de partida no coincide con el año anterior, se avisa; no se actualiza solo.
+- **Paso de año.** Los saldos (siempre con lo pagado, para que cuadren con el banco; no hay modo «estimado»), los cargos de tarjeta y las huchas se pasan al año siguiente cuando el usuario lo decide. Si el punto de partida no coincide con el año anterior, se avisa; no se actualiza solo.
+- **Pagos sin pagar al cambiar de año.** En «Pasar saldos» se ofrecen los pagos (conceptos y extras) sin marcar como pagados, de cualquier mes y sin esperar al 31 de diciembre; salen marcados los de diciembre y el usuario marca los demás. Los elegidos entran en el año siguiente como extras «(pendiente de AAAA)», en el mes que elija el usuario, y cuentan en su presupuesto. No cambian las huchas.
 - **Primer uso en un dispositivo nuevo** (https): pantalla de bienvenida para entrar con Microsoft, no datos de demostración.
 
 ## Forma de trabajar

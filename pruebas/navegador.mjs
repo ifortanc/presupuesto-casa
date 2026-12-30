@@ -167,12 +167,12 @@ await paso('Paso de año: los pagos sin pagar se traen al año siguiente (ordena
     await movil(m);
     await ir('?tab=ajustes', 1600);
     await ev(`document.querySelector('[data-crear-anio]').click()`); await sleep(1500);
-    const info = await ev(`const d = document.querySelector('dialog'); return { abierto: d.open, filas: d.querySelectorAll('.pend-fila').length, visible: d.querySelector('[data-pend-real]').offsetParent !== null, hip: [...d.querySelectorAll('.pend-fila')].some(f => /Hipoteca/.test(f.textContent) && f.querySelector('.imp').textContent.startsWith('Diciembre')), marcadas: d.querySelectorAll('.pend-fila input:checked').length, ancho: d.getBoundingClientRect().width, desborda: d.querySelector('form').scrollWidth > d.querySelector('form').clientWidth + 1 }`);
+    const info = await ev(`const d = document.querySelector('dialog'); return { abierto: d.open, filas: d.querySelectorAll('.pend-fila').length, visible: d.querySelector('.pend-lista').offsetParent !== null, hip: [...d.querySelectorAll('.pend-fila')].some(f => /Hipoteca/.test(f.textContent) && f.querySelector('.imp').textContent.startsWith('Diciembre')), marcadas: d.querySelectorAll('.pend-fila input:checked').length, ancho: d.getBoundingClientRect().width, desborda: d.querySelector('form').scrollWidth > d.querySelector('form').clientWidth + 1 }`);
     comprobar(info.abierto && info.marcadas > 3, 'el diálogo no ofrece los pagos pendientes: ' + JSON.stringify(info));
     comprobar(info.visible && !info.hip && !info.desborda, 'diálogo mal: ' + JSON.stringify(info));
-    // Con «Estimado» la lista se oculta y se explica.
-    const est = await ev(`const d = document.querySelector('dialog'); const s = d.querySelector('[name=cual]'); s.value = 'estimado'; s.dispatchEvent(new Event('change')); const o = d.querySelector('[data-pend-real]').offsetParent === null && d.querySelector('[data-pend-est]').offsetParent !== null; s.value = 'real'; s.dispatchEvent(new Event('change')); return o`);
-    comprobar(est, 'con «Estimado» no se oculta la lista');
+    // Ya no hay elección de saldos: siempre con lo pagado, y la lista de pendientes está siempre a la vista.
+    const sinOpcion = await ev(`const d = document.querySelector('dialog'); return !d.querySelector('[name=cual]') && !/Estimado/.test(d.querySelector('table').textContent)`);
+    comprobar(sinOpcion, 'el diálogo todavía ofrece pasar los saldos en modo «Estimado»');
     // La primera fila, a marzo; la segunda, sin traer.
     await ev(`const d = document.querySelector('dialog'); const m = [...d.querySelectorAll('.pend-fila input:checked')]; m[0].closest('.pend-fila').querySelector('select').value = '3'; m[1].checked = false; d.querySelector('[data-accion=guardar]').click()`);
     await sleep(1500);

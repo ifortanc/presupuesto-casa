@@ -2176,58 +2176,51 @@
    */
   function dlgArrastre(origen, destino, alGuardar) {
     const a = origen.anio, sig = destino.anio, fecha = a + '-12-31';
-    const real = Calc.arrastre(S.catalogo, origen, false), est = Calc.arrastre(S.catalogo, origen, true);
+    const real = Calc.arrastre(S.catalogo, origen, false); // siempre con lo pagado: lo que no se pagó se trae como pendiente
     const pend = S.catalogo.cuentas.reduce((n, c) => n + Calc.saldoEnFecha(S.catalogo, origen, c.id, fecha).pendientes.length, 0);
-    const tabla = S.catalogo.cuentas.map(c => `<tr><td>${esc(c.nombre)}</td><td class="num">${fmt(real.saldos[c.id])}</td><td class="num">${fmt(est.saldos[c.id])}</td><td class="num">${fmt(Number(destino.saldosIniciales[c.id]) || 0)}</td></tr>`).join('');
+    const tabla = S.catalogo.cuentas.map(c => `<tr><td>${esc(c.nombre)}</td><td class="num">${fmt(real.saldos[c.id])}</td><td class="num">${fmt(Number(destino.saldosIniciales[c.id]) || 0)}</td></tr>`).join('');
     const huchasR = Object.keys(real.huchas).filter(id => (destino.conceptos || []).some(c => c.id === id));
     const modoAntes = destino.arrastre && destino.arrastre.modo;
-    // Pagos de este año aún sin pagar que se pueden traer al siguiente (solo con «Con lo pagado»: con «Estimado» ya se dan por pagados).
+    // Pagos de este año aún sin pagar que se pueden traer al siguiente.
     const pendL = Calc.pendientesArrastre(S.catalogo, origen, destino);
     const mesDef = Calc.mesInicio(destino);
     const htmlPend = pendL.length ? `
-      <div data-pend-real>
+      <div>
         <h3 style="margin:4px 0 2px;font-size:1rem">Pagos de ${a} sin pagar (${pendL.length})</h3>
         <p class="ayuda" style="margin:0 0 6px">Salen todos los pagos de ${a} sin marcar como pagados. Van marcados los de diciembre; marca también otros que quieras traer (si luego se pagan en ${a}, borra el extra para no contarlos dos veces) y elige el mes en que se pagarán. Entran como extras «pendiente de ${a}»: cuentan en el presupuesto de ese mes y puedes cambiarles el importe y la fecha, o emparejarlos con el extracto.</p>
         <div class="pend-lista">${pendL.map((p, i) => `<div class="pend-fila">
           <label class="check"><input type="checkbox" name="trae_${i}" ${p.mes === 12 ? 'checked' : ''}><span>${esc(p.nombre)}<br><span class="imp">${MESES[p.mes - 1]} de ${a} · ${fmt(p.importe)} € · ${esc(nombreCuenta(p.cuentaId))}</span></span></label>
           <select name="mes_${i}" aria-label="Mes de pago de ${esc(p.nombre)}">${optMeses(mesDef)}</select></div>`).join('')}</div>
-      </div>
-      <p class="ayuda" data-pend-est style="margin:0;display:none">Con «Estimado» los pagos sin marcar se dan por pagados en el saldo, así que no se traen a ${sig}. Para traerlos, elige «Con lo pagado».</p>` : '';
+      </div>` : '';
     abrirDialogo(`
       <h2>Pasar saldos a 1 de enero de ${sig}</h2>
-      <table class="lista"><thead><tr><th>Cuenta</th><th class="num">Con lo pagado</th><th class="num">Estimado</th><th class="num">Ahora en ${sig}</th></tr></thead><tbody>${tabla}</tbody></table>
-      <p class="ayuda" style="margin:0"><b>Con lo pagado</b>: saldo a 31/12/${a} contando solo los pagos marcados como pagados (como en Tesorería).
-        <b>Estimado</b>: contando además los pagos previstos aún sin marcar (como en Simulación).${pend ? ` Quedan <b>${pend}</b> pagos sin marcar como pagados.` : ' Todos los pagos están marcados como pagados.'}
-        En las tarjetas se pasa también lo que se cargará el 1 de enero (lo comprado hasta el día de corte de diciembre)${huchasR.length && !destino.sinHuchas ? `, y se pasa el dinero de las ${huchasR.length} huchas` : ''}.</p>
-      <label>¿Qué saldos paso?<select name="cual">
-        <option value="real" ${(modoAntes || (pend ? 'estimado' : 'real')) === 'real' ? 'selected' : ''}>Con lo pagado</option>
-        <option value="estimado" ${(modoAntes || (pend ? 'estimado' : 'real')) === 'estimado' ? 'selected' : ''}>Estimado</option></select></label>
+      <table class="lista"><thead><tr><th>Cuenta</th><th class="num">A 31/12/${a} (con lo pagado)</th><th class="num">Ahora en ${sig}</th></tr></thead><tbody>${tabla}</tbody></table>
+      <p class="ayuda" style="margin:0">El saldo a 31/12/${a} cuenta solo los pagos marcados como pagados (como en Tesorería), así que tiene que coincidir con el del banco: si algún pago ya salió y no lo marcaste, márcalo en ${a} o importa el extracto antes de pasar.${pend ? ` Quedan <b>${pend}</b> pagos sin marcar como pagados.` : ' Todos los pagos están marcados como pagados.'}
+        En las tarjetas se pasa también lo que se cargará el 1 de enero (lo comprado hasta el día de corte de diciembre)${huchasR.length && !destino.sinHuchas ? `, y se pasa el dinero de las ${huchasR.length} huchas` : ''}.${modoAntes === 'estimado' ? ` Antes se pasó contando también los pagos sin marcar; ahora se pasa con lo pagado.` : ''}</p>
       ${htmlPend}
       <div class="acciones">
         <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
         <button type="button" class="btn" data-accion="guardar">Pasar a ${sig}</button>
       </div>`, {
       guardar: async d => {
-        const ar = d.cual === 'estimado' ? est : real;
+        const ar = real;
         destino.saldosIniciales = destino.saldosIniciales || {};
         destino.cargosIniciales = destino.cargosIniciales || {};
         destino.huchasIniciales = destino.huchasIniciales || {};
         S.catalogo.cuentas.forEach(c => { destino.saldosIniciales[c.id] = ar.saldos[c.id]; });
         Object.entries(ar.cargos).forEach(([id, v]) => { destino.cargosIniciales[id] = v; });
         if (!destino.sinHuchas) huchasR.forEach(id => { destino.huchasIniciales[id] = ar.huchas[id]; });
-        destino.arrastre = { modo: d.cual, fecha: new Date().toISOString() };
+        destino.arrastre = { modo: 'real', fecha: new Date().toISOString() };
         let traidos = 0;
-        if (d.cual === 'real') {
-          destino.extras = destino.extras || [];
-          pendL.forEach((p, i) => {
-            if (!d['trae_' + i]) return;
-            destino.extras.push(Calc.extraDePendiente(p, origen, destino, d['mes_' + i], nuevoId('x')));
-            traidos++;
-          });
-        }
+        destino.extras = destino.extras || [];
+        pendL.forEach((p, i) => {
+          if (!d['trae_' + i]) return;
+          destino.extras.push(Calc.extraDePendiente(p, origen, destino, d['mes_' + i], nuevoId('x')));
+          traidos++;
+        });
         destino.historialAvisos = destino.historialAvisos || [];
         destino.historialAvisos.push({ id: nuevoId('a'), clave: 'arrastre', firma: '', estado: 'actualizado', fecha: new Date().toISOString(),
-          texto: `Saldos de partida actualizados con los del 31/12/${a} (${d.cual === 'estimado' ? 'estimado' : 'con lo pagado'})${traidos ? `; ${traidos} pago${traidos > 1 ? 's' : ''} pendiente${traidos > 1 ? 's' : ''} de ${a} traído${traidos > 1 ? 's' : ''} como extra${traidos > 1 ? 's' : ''}` : ''}` });
+          texto: `Saldos de partida actualizados con los del 31/12/${a} (con lo pagado)${traidos ? `; ${traidos} pago${traidos > 1 ? 's' : ''} pendiente${traidos > 1 ? 's' : ''} de ${a} traído${traidos > 1 ? 's' : ''} como extra${traidos > 1 ? 's' : ''}` : ''}` });
         try {
           await alGuardar(destino);
           estado(`Saldos pasados a 1 de enero de ${sig}`);
@@ -2237,15 +2230,6 @@
         }
       }
     });
-    // Los pagos pendientes solo se traen con «Con lo pagado»; con «Estimado» se explica por qué no.
-    const cual = dlgForm.querySelector('[name="cual"]');
-    const ajustarPend = () => {
-      const real = cual.value === 'real';
-      dlgForm.querySelectorAll('[data-pend-real]').forEach(el => { el.style.display = real ? '' : 'none'; });
-      dlgForm.querySelectorAll('[data-pend-est]').forEach(el => { el.style.display = real ? 'none' : ''; });
-    };
-    cual.addEventListener('change', ajustarPend);
-    ajustarPend();
   }
 
   /** Desde el año anterior: pasa los saldos al año siguiente (que ya existe). */

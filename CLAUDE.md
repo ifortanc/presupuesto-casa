@@ -77,8 +77,8 @@ Pasa las dos pruebas antes de abrir una *pull request*. Si cambias un cálculo o
   - El resumen lleva una línea «Apartado en huchas».
   - La celda de saldo sale en ámbar si el saldo no llega a lo apartado. El rojo es solo para el saldo negativo.
 - **Tarjeta de crédito.** Las compras se acumulan en la cuenta de la tarjeta y se cargan solas en la cuenta que la paga, el día de cargo, con lo comprado hasta el día de corte. En el presupuesto cuentan en la cuenta que paga.
-- **Paso de año.** Los saldos, los cargos de tarjeta y las huchas se pasan al año siguiente cuando el usuario lo decide. Si el punto de partida no coincide con el año anterior, se avisa; no se actualiza solo.
-- **Pagos sin pagar al cambiar de año.** En «Pasar saldos» se ofrecen los pagos (conceptos y extras) sin marcar como pagados, de cualquier mes y sin esperar al 31 de diciembre; salen marcados los de diciembre y el usuario marca los demás. Los elegidos entran en el año siguiente como extras «(pendiente de AAAA)», en el mes que elija el usuario, y cuentan en su presupuesto. Solo con los saldos «Con lo pagado»: con «Estimado» ya se dan por pagados. No cambian las huchas.
+- **Paso de año.** Los saldos (siempre con lo pagado, para que cuadren con el banco; no hay modo «estimado»), los cargos de tarjeta y las huchas se pasan al año siguiente cuando el usuario lo decide. Si el punto de partida no coincide con el año anterior, se avisa; no se actualiza solo.
+- **Pagos sin pagar al cambiar de año.** En «Pasar saldos» se ofrecen los pagos (conceptos y extras) sin marcar como pagados, de cualquier mes y sin esperar al 31 de diciembre; salen marcados los de diciembre y el usuario marca los demás. Los elegidos entran en el año siguiente como extras «(pendiente de AAAA)», en el mes que elija el usuario, y cuentan en su presupuesto. No cambian las huchas.
 - **Primer uso en un dispositivo nuevo** (https): pantalla de bienvenida para entrar con Microsoft, no datos de demostración.
 
 ## Forma de trabajar

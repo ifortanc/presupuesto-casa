@@ -131,6 +131,13 @@ await paso('Estados con los nombres Estimado y Fijado (ordenador y móvil)', asy
     comprobar(/^Estimado:/.test(t.ph) && t.texto.includes('Volver a lo estimado'), 'el diálogo no usa «Estimado»: ' + t.ph);
     comprobar(!/Calculado|Conocido/.test(t.texto), 'quedan nombres antiguos en el diálogo');
     await ev(`document.querySelector('dialog [data-accion=cancelar]').click()`);
+    // Tesorería y Simulación: las etiquetas de estado usan los nombres nuevos, nunca la clave interna.
+    for (const v of ['tesoreria', 'simulacion']) {
+      await ir(`?vista=${v}` + (m ? '&mes=3' : ''), 1500);
+      const e = await ev(m ? `return [...document.querySelectorAll('.movil .item .sub')].map(x => x.textContent).join(' | ')` : `return [...document.querySelectorAll('.etq')].map(x => x.textContent).join(' | ')`);
+      comprobar(/estimado/i.test(e), `${v}: no sale «Estimado»: ` + e.slice(0, 120));
+      comprobar(!/\b(calculado|previsto|conocido)\b/i.test(e), `${v}: sale un nombre antiguo: ` + e.slice(0, 120));
+    }
     salida.push(m ? 'móvil' : 'ordenador');
   }
   await movil(false);

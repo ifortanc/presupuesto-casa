@@ -144,6 +144,8 @@ await paso('Estados con los nombres Estimado y Fijado (ordenador y móvil)', asy
   await ir('?tab=extras', 1200);
   const x = await ev(`return document.body.textContent`);
   comprobar(!/Conocido|Calculado/.test(x) && x.includes('Fijado'), 'la pestaña Extras no usa los nombres nuevos');
+  return salida.join(' · '); });
+
 await paso('Móvil: desplegable para ir directo a un mes', async () => {
   await movil(true);
   await ir('?vista=presupuesto&mes=1', 1500);

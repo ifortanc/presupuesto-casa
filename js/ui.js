@@ -116,6 +116,12 @@
   }
 
   /** Mes siguiente o anterior, sin salir de los meses del año. */
+  /** Cabecera de la vista de un mes (móvil): flechas y un desplegable para ir directo a cualquier mes. */
+  function htmlMesNav() {
+    const opc = MESES.map((n, i) => i + 1 < ini() ? '' : `<option value="${i + 1}" ${i + 1 === S.mes ? 'selected' : ''}>${n} ${S.anio.anio}</option>`).join('');
+    return `<div class="mes-nav"><button type="button" data-mes-nav="-1" aria-label="Mes anterior">‹</button><select data-mes-sel aria-label="Ir a un mes">${opc}</select><button type="button" data-mes-nav="1" aria-label="Mes siguiente">›</button></div>`;
+  }
+
   function moverMes(m, paso) {
     const n = 13 - ini();
     return ini() + ((m - ini() + paso) % n + n) % n;
@@ -1147,7 +1153,7 @@
         return `<div class="item ${mv.hucha ? 'fila-hucha' : mv.pagado ? '' : 'previsto'}" ${attrs}><div class="nom">${esc(nombreDiario(mv))}${esSim ? ETQ_SIM : ''}<div class="sub">${esc(sub.join(' · '))}</div></div><div class="imp ${esSim ? 'sim' : ''}"><span class="${mv.hucha ? 'importe-hucha' : mv.importe > 0 ? 'entrada' : ''}">${mv.hucha ? '🐷 ' : ''}${mv.importe > 0 ? '+' : ''}${fmt(mv.importe)} €</span><div class="saldo-mov ${saldoNeg(mv, mv.saldoEstimado) ? 'neg' : ''}">${esc(nombreCuenta(mv.cuentaId))}: ${fmt(mv.saldoEstimado)} €</div></div></div>`;
       }).join('');
       return `<div class="movil">
-      <div class="mes-nav"><button type="button" data-mes-nav="-1" aria-label="Mes anterior">‹</button><h2>${MESES[i]} ${S.anio.anio}</h2><button type="button" data-mes-nav="1" aria-label="Mes siguiente">›</button></div>
+      ${htmlMesNav()}
       <div class="tarjetas">${tarjetas}</div>
       ${htmlFiltros(m)}
       <div class="lista-grupo"><h4>Movimientos por fecha</h4>${movs || '<p class="ayuda" style="padding:8px">No hay movimientos este mes.</p>'}</div>
@@ -1155,7 +1161,7 @@
     }
 
     return `<div class="movil">
-      <div class="mes-nav"><button type="button" data-mes-nav="-1" aria-label="Mes anterior">‹</button><h2>${MESES[i]} ${S.anio.anio}</h2><button type="button" data-mes-nav="1" aria-label="Mes siguiente">›</button></div>
+      ${htmlMesNav()}
       <div class="tarjetas">${tarjetas}</div>
       ${htmlFiltros(m)}
       ${ingresos ? `<div class="lista-grupo"><h4>Ingresos</h4>${ingresos}</div>` : ''}
@@ -2118,6 +2124,11 @@
       if (e.target.matches('[data-pin-min]')) { Bloqueo.minutos = Number(e.target.value); estado('Bloqueo tras ' + e.target.value + ' min sin usar'); }
     });
 
+    // Elegir un mes en el desplegable de la cabecera (móvil).
+    main.addEventListener('change', e => {
+      const sel = e.target.closest && e.target.closest('[data-mes-sel]');
+      if (sel) { S.mes = Number(sel.value); render(); }
+    });
     // Deslizar para cambiar de mes en el móvil.
     let x0 = null, y0 = null;
     main.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });

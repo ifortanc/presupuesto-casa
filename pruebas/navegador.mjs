@@ -119,6 +119,27 @@ await paso('Móvil: Presupuesto y Tesorería de un mes', async () => {
   comprobar(p > 5 && t > 5, `pocos elementos: presupuesto=${p} tesorería=${t}`);
   return `presupuesto ${p} · tesorería ${t}`; });
 
+await paso('Móvil: desplegable para ir directo a un mes', async () => {
+  await movil(true);
+  await ir('?vista=presupuesto&mes=1', 1500);
+  const antes = await ev(`const s = document.querySelector('.mes-nav select'); return { n: s.options.length, v: s.value, t: s.options[s.selectedIndex].textContent }`);
+  comprobar(antes.n === 12 && antes.v === '1' && /^Enero/.test(antes.t), 'el desplegable no tiene los 12 meses: ' + JSON.stringify(antes));
+  // De enero a diciembre de un solo gesto, en Presupuesto y en Tesorería.
+  const salida = [];
+  for (const v of ['presupuesto', 'tesoreria']) {
+    await ir(`?vista=${v}&mes=1`, 1500);
+    await ev(`const s = document.querySelector('.mes-nav select'); s.value = '12'; s.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await sleep(500);
+    const d = await ev(`const s = document.querySelector('.mes-nav select'); return { v: s.value, t: s.options[s.selectedIndex].textContent, items: document.querySelectorAll('.movil .item').length, ancho: document.querySelector('.mes-nav').scrollWidth <= document.querySelector('.mes-nav').clientWidth + 1 }`);
+    comprobar(d.v === '12' && /^Diciembre/.test(d.t) && d.items > 3 && d.ancho, `${v}: no llega a diciembre: ` + JSON.stringify(d));
+    // Las flechas siguen funcionando desde ahí: «siguiente» da la vuelta a enero.
+    await ev(`document.querySelector('[data-mes-nav="1"]').click()`); await sleep(400);
+    comprobar(await ev(`return document.querySelector('.mes-nav select').value`) === '1', `${v}: la flecha ya no cambia de mes`);
+    salida.push(v);
+  }
+  await movil(false);
+  return salida.join(' · '); });
+
 await paso('Instalable como app: manifiesto, iconos y programa sin conexión', async () => {
   await ir('', 2500);
   const m = JSON.parse((await send('Page.getAppManifest')).result.data || '{}');

@@ -119,6 +119,26 @@ await paso('Móvil: Presupuesto y Tesorería de un mes', async () => {
   comprobar(p > 5 && t > 5, `pocos elementos: presupuesto=${p} tesorería=${t}`);
   return `presupuesto ${p} · tesorería ${t}`; });
 
+await paso('Estados con los nombres Estimado y Fijado (ordenador y móvil)', async () => {
+  const salida = [];
+  for (const m of [false, true]) {
+    await movil(m);
+    await ir(m ? '?vista=presupuesto&mes=3' : '?vista=presupuesto', 1500);
+    await ev(m ? `document.querySelector('.movil .item[data-editar-celda], .movil .item').click()` : `document.querySelector('td[data-concepto][data-mes="3"]').click()`);
+    await sleep(500);
+    const t = await ev(`const d = document.querySelector('dialog'); return { abierto: d.open, texto: d.textContent, ph: [...d.querySelectorAll('input[name=real]')].map(i => i.placeholder).join('|') }`);
+    comprobar(t.abierto, 'no se abre el diálogo del pago');
+    comprobar(/^Estimado:/.test(t.ph) && t.texto.includes('Volver a lo estimado'), 'el diálogo no usa «Estimado»: ' + t.ph);
+    comprobar(!/Calculado|Conocido/.test(t.texto), 'quedan nombres antiguos en el diálogo');
+    await ev(`document.querySelector('dialog [data-accion=cancelar]').click()`);
+    salida.push(m ? 'móvil' : 'ordenador');
+  }
+  await movil(false);
+  await ir('?tab=extras', 1200);
+  const x = await ev(`return document.body.textContent`);
+  comprobar(!/Conocido|Calculado/.test(x) && x.includes('Fijado'), 'la pestaña Extras no usa los nombres nuevos');
+  return salida.join(' · '); });
+
 await paso('Instalable como app: manifiesto, iconos y programa sin conexión', async () => {
   await ir('', 2500);
   const m = JSON.parse((await send('Page.getAppManifest')).result.data || '{}');

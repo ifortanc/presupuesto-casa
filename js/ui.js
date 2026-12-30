@@ -652,8 +652,8 @@
   }
   // Filtros (tipo Excel, varios valores a la vez; lista vacía = todos):
   //   cuentas: ids de cuenta ('__sin' = sin asignar) · frecs: frecuencias ('NM' = no mensuales con hucha)
-  //   estados: 'extracto' (real, del extracto), 'mano' (real, a mano), 'calculado' (lo calcula la app), 'previsto' (importe conocido, aún sin pagar)
-  const ESTADOS = [['extracto', 'Real (de extracto)'], ['mano', 'Real (a mano)'], ['calculado', 'Calculado'], ['previsto', 'Previsto']];
+  //   estados: 'extracto' (real, del extracto), 'mano' (real, a mano), 'calculado' (se muestra «Estimado»: lo calcula la app), 'previsto' (se muestra «Fijado»: importe escrito, aún sin pagar)
+  const ESTADOS = [['extracto', 'Real (de extracto)'], ['mano', 'Real (a mano)'], ['calculado', 'Estimado'], ['previsto', 'Fijado']];
   const NINGUNO = '__ninguno'; // se han desmarcado todas las casillas: no pasa nada
   const F = (() => {
     let g = {};
@@ -782,7 +782,7 @@
       partes.push('Pagado según el banco:');
       (r.pagos || []).forEach(p => partes.push(`  ${fmtFecha(p.fecha)} · ${nombreCuenta(p.cuentaId)} · ${fmt(p.importe)} €`));
       if (r.pendiente) partes.push(`Falta hasta lo previsto: ${fmt(r.pendiente)} € (cuenta mientras no acabe el mes)`);
-    } else if (r.manual) partes.push(r.pagado ? 'Pagado (cuenta en Tesorería)' : 'Importe conocido, aún sin pagar');
+    } else if (r.manual) partes.push(r.pagado ? 'Pagado (cuenta en Tesorería)' : 'Importe fijado, aún sin pagar');
     return partes.join('\n');
   }
 
@@ -1054,7 +1054,7 @@
         if (cuenta) serie[mx - 1] += Number(x.importe) || 0;
         const cl = x.pagado ? 'pagado' : x.real ? 'manual' : '';
         const celdas = MESES.map((_, i) => `<td class="num ${i + 1 === mx ? cl : ''}" ${i + 1 === mx ? `title="${esc(x.nombre)} · ${fmtFecha(fechaX(x))} · ${estadoExtra(x)}"` : ''}>${i + 1 === mx && cuenta ? fmt(x.importe) : ''}</td>`).join('');
-        return `<tr class="clic" data-editar-extra="${x.id}"><td class="col-concepto"><a href="#" data-editar-extra="${x.id}">${esc(x.nombre)}</a>${simul('extras', x.id) ? ETQ_SIM : ''}${x.real ? '' : '<span class="etq">previsto</span>'}</td><td class="partida">${esc(x.partida || '')}</td><td class="num fecha">${fmtFecha(fechaX(x))}</td><td><span class="punto" style="background:${colorCuenta(x.cuentaId)}"></span>${esc(nombreCuenta(x.cuentaId))}</td><td></td><td></td>${celdas}<td class="num">${cuenta ? fmt(x.importe) : ''}</td></tr>`;
+        return `<tr class="clic" data-editar-extra="${x.id}"><td class="col-concepto"><a href="#" data-editar-extra="${x.id}">${esc(x.nombre)}</a>${simul('extras', x.id) ? ETQ_SIM : ''}${x.real ? '' : '<span class="etq">estimado</span>'}</td><td class="partida">${esc(x.partida || '')}</td><td class="num fecha">${fmtFecha(fechaX(x))}</td><td><span class="punto" style="background:${colorCuenta(x.cuentaId)}"></span>${esc(nombreCuenta(x.cuentaId))}</td><td></td><td></td>${celdas}<td class="num">${cuenta ? fmt(x.importe) : ''}</td></tr>`;
       });
       grupo('g:__extras', 'Extras puntuales', serie, fs);
     }
@@ -1092,7 +1092,7 @@
       <div class="panel-sup"><table class="anual">${COLS}${htmlResumenBancos()}</table></div>
       ${htmlFiltros()}
       <div class="panel-inf ${conceptosPlegados ? 'plegado' : ''}"><table class="anual">${COLS}<thead>${cab}</thead><tbody>${conceptosPlegados ? '' : (filas.join('') || '<tr><td class="col-concepto vacio">Ningún gasto cumple los filtros.</td></tr>')}</tbody></table></div>
-      <div class="leyenda"><span class="l-pago">Mes de pago</span><span class="l-manual">Conocido (aún sin pagar)</span><span class="l-pagado">Pagado</span><span class="l-pausa">En pausa</span><span class="l-rojo">Aviso: ${pres ? 'gasto mayor que ingreso' : 'saldo negativo'}</span>
+      <div class="leyenda"><span class="l-pago">Mes de pago</span><span class="l-manual">Fijado (aún sin pagar)</span><span class="l-pagado">Pagado</span><span class="l-pausa">En pausa</span><span class="l-rojo">Aviso: ${pres ? 'gasto mayor que ingreso' : 'saldo negativo'}</span>
       <span>${pres ? 'Presupuesto: el total de cada mes es la suma de lo que se ve en las celdas (en los meses de pago, el pago completo). Pasa el ratón por una celda para ver la hucha.' : sim ? 'Simulación: todos los pagos que tocan cada mes (los mensuales, los no mensuales en su mes de pago y los extras en su fecha), estén pagados o no. Saldo previsto = saldo a ' + nombreInicio() + ' + ingresos − pagos previstos. Lo que cambies aquí queda solo en la simulación (marcado en morado).' : 'Tesorería: solo lo que ya ha ocurrido: gastos pagados, ingresos cobrados, traspasos hechos y cargos de tarjeta que ya ha hecho el banco. Saldo libre = saldo a ' + nombreInicio() + ' + lo cobrado − lo pagado ± lo traspasado. Solo de consulta: los cambios se hacen en Presupuesto.'}</span></div>
     </div>`;
   }
@@ -1133,7 +1133,7 @@
     }).join('');
 
     const extras = extrasAnio().filter(x => mesX(x) === m && pasaExtra(x) && (pres || sim || x.pagado)).map(x =>
-      `<div class="item" data-editar-extra="${x.id}"><div class="nom">${esc(x.nombre)}${simul('extras', x.id) ? ETQ_SIM : ''}<div class="sub">${fmtFecha(fechaX(x))} · ${esc(nombreCuenta(x.cuentaId))}${x.real ? '' : ' · previsto'}</div></div><div class="imp ${x.pagado ? 'pagado' : x.real ? 'manual' : ''}">${fmt(x.importe)} €</div></div>`).join('');
+      `<div class="item" data-editar-extra="${x.id}"><div class="nom">${esc(x.nombre)}${simul('extras', x.id) ? ETQ_SIM : ''}<div class="sub">${fmtFecha(fechaX(x))} · ${esc(nombreCuenta(x.cuentaId))}${x.real ? '' : ' · estimado'}</div></div><div class="imp ${x.pagado ? 'pagado' : x.real ? 'manual' : ''}">${fmt(x.importe)} €</div></div>`).join('');
 
     if (!pres) {
       const movs = filasDiario().filter(mv => Number(mv.fecha.slice(5, 7)) === m).map(mv => {
@@ -1188,9 +1188,9 @@
   function htmlExtras() {
     const lista = extrasAnio();
     const fuera = S.anio.extras.length - lista.length;
-    const filas = lista.map(x => `<tr class="clic" data-editar-extra="${x.id}"><td>${esc(x.nombre)}</td><td class="ocultar-movil">${esc(x.partida || '')}</td><td>${fmtFecha(fechaX(x))}</td><td class="ocultar-movil"><span class="punto" style="background:${colorCuenta(x.cuentaId)}"></span>${esc(nombreCuenta(x.cuentaId))}</td><td>${({ previsto: 'Previsto', conocido: 'Conocido', pagado: 'Pagado' })[estadoExtra(x)]}</td><td class="num">${fmt(x.importe)}</td></tr>`).join('');
+    const filas = lista.map(x => `<tr class="clic" data-editar-extra="${x.id}"><td>${esc(x.nombre)}</td><td class="ocultar-movil">${esc(x.partida || '')}</td><td>${fmtFecha(fechaX(x))}</td><td class="ocultar-movil"><span class="punto" style="background:${colorCuenta(x.cuentaId)}"></span>${esc(nombreCuenta(x.cuentaId))}</td><td>${({ previsto: 'Estimado', conocido: 'Fijado', pagado: 'Pagado' })[estadoExtra(x)]}</td><td class="num">${fmt(x.importe)}</td></tr>`).join('');
     return `<div class="panel"><h2>Extras puntuales ${S.anio.anio}</h2>
-      <p class="ayuda">Gastos que ocurren una vez: un tratamiento, una amortización, la tarjeta de Navidad… Apúntalos como <b>previstos</b>, pásalos a <b>conocidos</b> cuando sepas el importe exacto y a <b>pagados</b> cuando salgan del banco (solo los pagados cuentan en Tesorería). Cuentan en el mes de su fecha de pago. Solo se muestran los de ${S.anio.anio}, desde el 1 de enero.</p>${fuera ? `<p class="ayuda">Hay ${fuera} extra${fuera > 1 ? 's' : ''} con fecha fuera de ${S.anio.anio}; no se muestra${fuera > 1 ? 'n' : ''} ni cuenta${fuera > 1 ? 'n' : ''}.</p>` : ''}
+      <p class="ayuda">Gastos que ocurren una vez: un tratamiento, una amortización, la tarjeta de Navidad… Apúntalos como <b>estimados</b>, pásalos a <b>fijados</b> cuando sepas el importe exacto y a <b>pagados</b> cuando salgan del banco (solo los pagados cuentan en Tesorería). Cuentan en el mes de su fecha de pago. Solo se muestran los de ${S.anio.anio}, desde el 1 de enero.</p>${fuera ? `<p class="ayuda">Hay ${fuera} extra${fuera > 1 ? 's' : ''} con fecha fuera de ${S.anio.anio}; no se muestra${fuera > 1 ? 'n' : ''} ni cuenta${fuera > 1 ? 'n' : ''}.</p>` : ''}
       <div class="fila-botones" style="margin-bottom:10px"><button type="button" class="btn" data-nuevo-extra>+ Nuevo extra</button></div>
       <table class="lista"><thead><tr><th>Concepto</th><th class="ocultar-movil">Partida</th><th>Fecha de pago</th><th class="ocultar-movil">Cuenta</th><th>Estado</th><th class="num">Importe</th></tr></thead><tbody>${filas || '<tr><td colspan="6">No hay extras este año.</td></tr>'}</tbody></table></div>`;
   }
@@ -1629,9 +1629,9 @@
     return n;
   };
 
-  /** Selector "conocido / pagado" para un importe escrito a mano. */
+  /** Selector "fijado / pagado" para un importe escrito a mano. */
   const selEstado = (pagado, ayuda = true) => `<label>Este importe está<select name="estado">
-      <option value="conocido" ${pagado ? '' : 'selected'}>Conocido (aún sin pagar)</option>
+      <option value="conocido" ${pagado ? '' : 'selected'}>Fijado (aún sin pagar)</option>
       <option value="pagado" ${pagado ? 'selected' : ''}>Pagado (ya ha salido del banco)</option></select></label>${ayuda ? '<p class="ayuda" style="margin:0">Solo los pagados cuentan en Tesorería.</p>' : ''}`;
 
   function setValor(conceptoId, m, cambios) {
@@ -1692,12 +1692,12 @@
     abrirDialogo(`
       <h2>${esc(c.nombre)} · ${MESES[m - 1]}</h2>
       ${info ? `<div class="info">${info}</div>` : ''}
-      <label>${etiqueta}<input name="real" inputmode="decimal" autocomplete="off" value="${e.real ?? ''}" placeholder="Previsto: ${fmt(previsto)}"></label>
+      <label>${etiqueta}<input name="real" inputmode="decimal" autocomplete="off" value="${e.real ?? ''}" placeholder="Estimado: ${fmt(previsto)}"></label>
       ${conPago ? campoFechaMes(m, e.fecha, fDef, e.banco && !r.pendiente) : ''}
       ${conPago ? selEstado(!!e.pagado) : ''}
       <label class="check"><input type="checkbox" name="pausa" ${e.pausa ? 'checked' : ''}> En pausa este mes (no se paga ni se aparta nada)</label>
       <div class="acciones">
-        <button type="button" class="btn sec izq" data-accion="previsto">Volver a lo previsto</button>
+        <button type="button" class="btn sec izq" data-accion="previsto">Volver a lo estimado</button>
         <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
         <button type="button" class="btn" data-accion="guardar">Guardar</button>
       </div>`, {
@@ -1721,12 +1721,12 @@
     const fDef = Calc.fechaDia(S.anio.anio, m, ing.dia);
     abrirDialogo(`
       <h2>${esc(ing.nombre)} · ${MESES[m - 1]}</h2>
-      <label>Importe real cobrado<input name="real" inputmode="decimal" value="${e.real ?? ''}" placeholder="Previsto: ${fmt(r.toca ? ing.importe : 0)}"></label>
+      <label>Importe real cobrado<input name="real" inputmode="decimal" value="${e.real ?? ''}" placeholder="Estimado: ${fmt(r.toca ? ing.importe : 0)}"></label>
       ${campoFechaMes(m, e.fecha, fDef, e.banco)}
       <label class="en-linea"><input type="checkbox" name="cobrado" ${r.cobrado ? 'checked' : ''} ${e.banco ? 'disabled' : ''}> Ya se ha cobrado (cuenta en Tesorería)</label>
       ${e.banco ? '<p class="ayuda" style="margin:0">Cobrado según el extracto del banco.</p>' : ''}
       <div class="acciones">
-        <button type="button" class="btn sec izq" data-accion="previsto">Volver a lo previsto</button>
+        <button type="button" class="btn sec izq" data-accion="previsto">Volver a lo estimado</button>
         <button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>
         <button type="button" class="btn" data-accion="guardar">Guardar</button>
       </div>`, {
@@ -1876,8 +1876,8 @@
         <label>Cuenta<select name="cuentaId">${optCuentas(x.cuentaId)}</select></label>
       </div>
       <label>Estado<select name="estado">
-        <option value="previsto" ${estadoExtra(x) === 'previsto' ? 'selected' : ''}>Previsto (importe aproximado)</option>
-        <option value="conocido" ${estadoExtra(x) === 'conocido' ? 'selected' : ''}>Conocido (aún sin pagar)</option>
+        <option value="previsto" ${estadoExtra(x) === 'previsto' ? 'selected' : ''}>Estimado (importe aproximado)</option>
+        <option value="conocido" ${estadoExtra(x) === 'conocido' ? 'selected' : ''}>Fijado (aún sin pagar)</option>
         <option value="pagado" ${estadoExtra(x) === 'pagado' ? 'selected' : ''}>Pagado (ya ha salido del banco)</option></select></label>
       <p class="ayuda" style="margin:0">Solo los pagados cuentan en Tesorería.</p>
       <div class="acciones">

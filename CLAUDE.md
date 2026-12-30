@@ -69,7 +69,7 @@ Pasa las dos pruebas antes de abrir una *pull request*. Si cambias un cálculo o
     - El resumen de arriba es solo lo real.
     - Aquí se pueden cambiar el importe y la fecha de un mes concreto.
   - **Simulación.** Igual que Tesorería, pero con todo lo previsto. Sus cambios se guardan aparte, en `anio.simulacion`, no tocan los datos reales, se marcan en morado y se pueden deshacer uno a uno o todos a la vez.
-- **Estados de un importe**, con los nombres que eligió el usuario: Real (de extracto), Real (a mano), Calculado y Previsto.
+- **Estados de un importe**, con los nombres que eligió el usuario: Real (de extracto), Real (a mano), Fijado (importe escrito a mano, aún sin pagar) y Estimado (lo calcula la app a partir del concepto; es el estado de partida). Por dentro siguen llamándose `previsto` (Fijado) y `calculado` (Estimado).
 - **Filtros** tipo Excel, con casillas y varios valores a la vez: Bancos, Frecuencias, Estado y Tipo. Los filtros no cambian los resúmenes por banco.
 - **Pago parcial del extracto.** Hasta fin de mes cuenta lo pagado más lo que falta hasta lo previsto (fila «(falta)»). Después, solo lo pagado. Se pinta en verde proporcional.
 - **Huchas en Tesorería.** Lo apartado no resta del saldo, pero tiene que seguir en el banco:

@@ -184,6 +184,10 @@ dialog input:not([type=checkbox]), dialog select, dialog textarea { padding: 8px
 dialog .dos { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 dialog .meses-check { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
 dialog .meses-check label { flex-direction: row; gap: 3px; align-items: center; color: var(--texto); font-size: .8rem; }
+dialog .pend-lista { display: flex; flex-direction: column; gap: 6px; max-height: 38vh; overflow: auto; }
+dialog .pend-fila { display: grid; grid-template-columns: 1fr 120px; gap: 8px; align-items: center; border: 1px solid var(--linea); border-radius: 8px; padding: 6px 8px; }
+dialog .pend-fila label.check { font-size: .88rem; }
+dialog .pend-fila .imp { color: var(--suave); font-size: .8rem; }
 dialog .acciones { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 6px; }
 dialog .acciones .izq { margin-right: auto; }
 

@@ -511,6 +511,49 @@
     return d;
   }
 
+  /**
+   * Pagos de un año (gastos de los conceptos y extras) que a 31 de diciembre siguen sin marcar como pagados
+   * y se pueden traer al año siguiente. Cada uno: { clave, tipo, id, mes, nombre, partida, cuentaId, importe, real, dia }.
+   * Los ya traídos a `destino` (extras con deAnterior de este año) no se ofrecen otra vez.
+   */
+  function pendientesArrastre(catalogo, anio, destino) {
+    const fin = anio.anio + '-12-31', res = {};
+    const traidos = new Set(((destino && destino.extras) || []).filter(x => x.deAnterior && x.deAnterior.anio === anio.anio).map(x => x.deAnterior.clave));
+    catalogo.cuentas.forEach(cu => {
+      movimientosCuenta(catalogo, anio, cu.id, { simulacion: true }).forEach(mv => {
+        if (mv.pagado || mv.importe >= 0 || mv.fecha > fin || mv.cargoTarjeta || !mv.ref) return;
+        let clave, nombre, real, mes = 0, dia = 1;
+        if (mv.ref.tipo === 'concepto') {
+          const c = (anio.conceptos || []).find(k => k.id === mv.ref.id);
+          if (!c) return;
+          mes = mv.ref.mes; dia = Number(c.dia) || 1; nombre = c.nombre;
+          const e = entrada(anio, c.id, mes);
+          real = e.real !== undefined && e.real !== null && e.real !== '';
+          clave = 'concepto:' + c.id + ':' + mes;
+        } else if (mv.ref.tipo === 'extra') {
+          const x = (anio.extras || []).find(k => k.id === mv.ref.id);
+          if (!x) return;
+          nombre = x.nombre; real = !!x.real; mes = mesExtra(x, anio); dia = Number(fechaExtra(x, anio).slice(8, 10)) || 1;
+          clave = 'extra:' + x.id;
+        } else return;
+        if (traidos.has(clave)) return;
+        if (res[clave]) res[clave].importe = r2(res[clave].importe - mv.importe);
+        else res[clave] = { clave, tipo: mv.ref.tipo, id: mv.ref.id, mes, nombre, partida: mv.partida, cuentaId: cu.id, importe: r2(-mv.importe), real, dia };
+      });
+    });
+    return Object.values(res).filter(p => p.importe > 0).sort((a, b) => a.mes - b.mes || a.nombre.localeCompare(b.nombre));
+  }
+
+  /**
+   * Extra del año siguiente que trae un pago pendiente del año anterior, en el mes elegido
+   * (con el día de cargo del concepto, o el último del mes si no existe).
+   */
+  function extraDePendiente(p, anioOrigen, anioDestino, mes, id) {
+    const m = Math.min(12, Math.max(mesInicio(anioDestino), Number(mes) || 1));
+    return { id, nombre: `${p.nombre} (pendiente de ${anioOrigen.anio})`, fecha: fechaDia(anioDestino.anio, m, p.dia), mes: m, importe: p.importe,
+      partida: p.partida, cuentaId: p.cuentaId, real: !!p.real, pagado: false, deAnterior: { anio: anioOrigen.anio, clave: p.clave } };
+  }
+
   /** Prepara el año siguiente a partir de uno ya calculado (saldos con lo pagado). */
   function crearAnioSiguiente(catalogo, anio) {
     const copia = JSON.parse(JSON.stringify(anio));
@@ -687,7 +730,7 @@
     MESES, MESES_CORTOS, FRECUENCIAS, r2, usaHucha, importeMensual, esMesPago, mesesHastaPago,
     calcularConcepto, calcularIngreso, calcularAnio, crearAnioSiguiente, fechaExtra, mesExtra, extrasDelAnio,
     traspasosDelAnio, movimientosCuenta, diario, movimientosHucha, fechaDia, fechaMes, saldoEnFecha, mesInicio, crearAnioAnterior,
-    finDeMes, traspasoHecho, esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio, arrastre, diferenciasArrastre,
+    finDeMes, traspasoHecho, esTarjeta, cuentaPresupuesto, cargosTarjeta, deudaTarjetaFinAnio, arrastre, diferenciasArrastre, pendientesArrastre, extraDePendiente,
     aplicarSimulacion, diferenciasSimulacion, CAMPOS_SIM: SIM_CELDAS.concat(SIM_LISTAS, SIM_MAPAS, ["simulacion"]), simulado, quitarSimulacion, cambiosSimulacion
   };
 })(typeof window !== 'undefined' ? window : globalThis);

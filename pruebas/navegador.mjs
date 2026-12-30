@@ -129,6 +129,37 @@ await paso('Instalable como app: manifiesto, iconos y programa sin conexión', a
   comprobar(sw, 'sin programa de la app (sw.js)');
   return m.name; });
 
+await paso('Paso de año: los pagos sin pagar se traen al año siguiente (ordenador y móvil)', async () => {
+  // Se marca la hipoteca de diciembre como pagada: esa no debe ofrecerse; las demás, sí.
+  await ev(`const a = JSON.parse(localStorage.getItem('presupuesto:anio-2027.json'));
+    const h = a.conceptos.find(c => c.nombre === 'Hipoteca'); a.valores[h.id] = Object.assign(a.valores[h.id] || {}, { 12: { real: 650, pagado: true } });
+    localStorage.setItem('presupuesto:anio-2027.json', JSON.stringify(a)); localStorage.removeItem('presupuesto:anio-2028.json'); localStorage.setItem('ui:anio', '2027');`);
+  const salida = [];
+  for (const m of [false, true]) {
+    if (m) await ev(`localStorage.removeItem('presupuesto:anio-2028.json'); localStorage.setItem('ui:anio', '2027');`);
+    await movil(m);
+    await ir('?tab=ajustes', 1600);
+    await ev(`document.querySelector('[data-crear-anio]').click()`); await sleep(1500);
+    const info = await ev(`const d = document.querySelector('dialog'); return { abierto: d.open, filas: d.querySelectorAll('.pend-fila').length, visible: d.querySelector('[data-pend-real]').offsetParent !== null, hip: [...d.querySelectorAll('.pend-fila')].some(f => /Hipoteca/.test(f.textContent) && f.querySelector('.imp').textContent.startsWith('Diciembre')), marcadas: d.querySelectorAll('.pend-fila input:checked').length, ancho: d.getBoundingClientRect().width, desborda: d.querySelector('form').scrollWidth > d.querySelector('form').clientWidth + 1 }`);
+    comprobar(info.abierto && info.marcadas > 3, 'el diálogo no ofrece los pagos pendientes: ' + JSON.stringify(info));
+    comprobar(info.visible && !info.hip && !info.desborda, 'diálogo mal: ' + JSON.stringify(info));
+    // Con «Estimado» la lista se oculta y se explica.
+    const est = await ev(`const d = document.querySelector('dialog'); const s = d.querySelector('[name=cual]'); s.value = 'estimado'; s.dispatchEvent(new Event('change')); const o = d.querySelector('[data-pend-real]').offsetParent === null && d.querySelector('[data-pend-est]').offsetParent !== null; s.value = 'real'; s.dispatchEvent(new Event('change')); return o`);
+    comprobar(est, 'con «Estimado» no se oculta la lista');
+    // La primera fila, a marzo; la segunda, sin traer.
+    await ev(`const d = document.querySelector('dialog'); const m = [...d.querySelectorAll('.pend-fila input:checked')]; m[0].closest('.pend-fila').querySelector('select').value = '3'; m[1].checked = false; d.querySelector('[data-accion=guardar]').click()`);
+    await sleep(1500);
+    const r = await ev(`const a = JSON.parse(localStorage.getItem('presupuesto:anio-2028.json')); return { extras: a.extras.filter(x => x.deAnterior), modo: a.arrastre && a.arrastre.modo }`);
+    comprobar(r.modo === 'real' && r.extras.length === info.marcadas - 1, 'extras traídos: ' + r.extras.length + ' de ' + info.marcadas);
+    comprobar(r.extras[0].fecha.startsWith('2028-03-') && /\(pendiente de 2027\)$/.test(r.extras[0].nombre) && r.extras.every(x => !x.pagado), 'el extra no es como se esperaba: ' + JSON.stringify(r.extras[0]));
+    await ir('?tab=extras', 1500);
+    comprobar(await ev(`return document.body.textContent.includes('pendiente de 2027')`), 'no se ven en la pestaña Extras');
+    await ir('?vista=presupuesto&mes=3', 1500);
+    salida.push(`${m ? 'móvil' : 'ordenador'}: ${r.extras.length} traídos de ${info.filas} sin pagar`);
+  }
+  await movil(false);
+  await ev(`localStorage.removeItem('presupuesto:anio-2028.json'); localStorage.setItem('ui:anio', '2027');`);
+  return salida.join(' · '); });
 await paso('Sin errores de JavaScript', async () => { comprobar(!errores.length, errores.join(' | ')); });
 console.log(fallos ? `\n${fallos} prueba(s) con fallo` : '\nTodo bien');
 salir();

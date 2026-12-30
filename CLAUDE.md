@@ -50,7 +50,7 @@ Pasa las dos pruebas antes de abrir una *pull request*. Si cambias un cálculo o
   - `conceptos`: gastos con `frecuencia` M, MH, T, C, S, A o V, `importe`, `mesPago`, `dia`, `cuentaId` y `partida`.
   - `valores[id][mes]`: importe real o escrito, `pagado`, `pausa`, `banco`, `pagos` y `fecha`.
   - `ingresos` e `ingresosValores`, con `cobrado` y `fecha`.
-  - `extras`, con fecha.
+  - `extras`, con fecha. Los traídos del año anterior llevan `deAnterior` (`anio` y `clave` del pago de origen) para no ofrecerlos dos veces.
   - `transferencias`, que son los traspasos entre cuentas.
   - `saldosIniciales`, `huchasIniciales`, `cargosIniciales` y `cargosTarjeta`.
   - `movimientosBanco`.
@@ -78,6 +78,7 @@ Pasa las dos pruebas antes de abrir una *pull request*. Si cambias un cálculo o
   - La celda de saldo sale en ámbar si el saldo no llega a lo apartado. El rojo es solo para el saldo negativo.
 - **Tarjeta de crédito.** Las compras se acumulan en la cuenta de la tarjeta y se cargan solas en la cuenta que la paga, el día de cargo, con lo comprado hasta el día de corte. En el presupuesto cuentan en la cuenta que paga.
 - **Paso de año.** Los saldos, los cargos de tarjeta y las huchas se pasan al año siguiente cuando el usuario lo decide. Si el punto de partida no coincide con el año anterior, se avisa; no se actualiza solo.
+- **Pagos sin pagar al cambiar de año.** En «Pasar saldos» se ofrecen los pagos (conceptos y extras) sin marcar como pagados a 31 de diciembre, con los de diciembre marcados. Los elegidos entran en el año siguiente como extras «(pendiente de AAAA)», en el mes que elija el usuario, y cuentan en su presupuesto. Solo con los saldos «Con lo pagado»: con «Estimado» ya se dan por pagados. No cambian las huchas.
 - **Primer uso en un dispositivo nuevo** (https): pantalla de bienvenida para entrar con Microsoft, no datos de demostración.
 
 ## Forma de trabajar

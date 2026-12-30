@@ -2184,7 +2184,7 @@
     const htmlPend = pendL.length ? `
       <div data-pend-real>
         <h3 style="margin:4px 0 2px;font-size:1rem">Pagos de ${a} sin pagar (${pendL.length})</h3>
-        <p class="ayuda" style="margin:0 0 6px">Van marcados los de diciembre; marca también los de otros meses que no se pagaron y elige el mes en que se pagarán. Entran como extras «pendiente de ${a}»: cuentan en el presupuesto de ese mes y puedes cambiarles el importe y la fecha, o emparejarlos con el extracto.</p>
+        <p class="ayuda" style="margin:0 0 6px">Salen todos los pagos de ${a} sin marcar como pagados. Van marcados los de diciembre; marca también otros que quieras traer (si luego se pagan en ${a}, borra el extra para no contarlos dos veces) y elige el mes en que se pagarán. Entran como extras «pendiente de ${a}»: cuentan en el presupuesto de ese mes y puedes cambiarles el importe y la fecha, o emparejarlos con el extracto.</p>
         <div class="pend-lista">${pendL.map((p, i) => `<div class="pend-fila">
           <label class="check"><input type="checkbox" name="trae_${i}" ${p.mes === 12 ? 'checked' : ''}><span>${esc(p.nombre)}<br><span class="imp">${MESES[p.mes - 1]} de ${a} · ${fmt(p.importe)} € · ${esc(nombreCuenta(p.cuentaId))}</span></span></label>
           <select name="mes_${i}" aria-label="Mes de pago de ${esc(p.nombre)}">${optMeses(mesDef)}</select></div>`).join('')}</div>
